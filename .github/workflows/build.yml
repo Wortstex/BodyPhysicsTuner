@@ -1,0 +1,50 @@
+name: Build Body Physics Tuner
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v4
+
+      - name: Get CommonLibSSE-NG (v21.1.0, prebuilt is downloaded automatically)
+        shell: pwsh
+        run: git clone --depth 1 --branch v21.1.0 --recurse-submodules --shallow-submodules https://github.com/alandtse/CommonLibVR lib/commonlibsse-ng
+
+      - name: Install xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Reuse downloaded libraries from earlier builds
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\.xmake\packages
+          key: xmake-packages-${{ hashFiles('xmake.lua') }}-v21.1.0
+
+      - name: Configure
+        run: xmake f -y -m releasedbg
+
+      - name: Build
+        run: xmake build -y -v BodyPhysicsTuner
+
+      - name: Make the mod folder
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Recurse build -Filter BodyPhysicsTuner.dll | Select-Object -First 1
+          if (-not $dll) { throw "BodyPhysicsTuner.dll was not built" }
+          $pdb = Get-ChildItem -Recurse build -Filter BodyPhysicsTuner.pdb | Select-Object -First 1
+          New-Item -ItemType Directory -Force "mod/SKSE/Plugins" | Out-Null
+          Copy-Item $dll.FullName "mod/SKSE/Plugins/"
+          if ($pdb) { Copy-Item $pdb.FullName "mod/SKSE/Plugins/" }
+          Copy-Item README.md "mod/Body Physics Tuner - README.txt"
+
+      - name: Upload the mod (download it from the run's page)
+        uses: actions/upload-artifact@v4
+        with:
+          name: BodyPhysicsTuner
+          path: mod/
