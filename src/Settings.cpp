@@ -165,6 +165,8 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
                 showOnBody = ToBool(value);
             } else if (key == "racemenukeep") {
                 raceMenuKeep = ToBool(value);
+            } else if (key == "racemenulive") {
+                raceMenuLive = ToBool(value);
             } else if (key == "racemenudelay") {
                 raceMenuDelay = std::clamp(ToFloat(value, 2.0f), 0.5f, 30.0f);
             }
@@ -201,11 +203,26 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
             continue;
         }
 
+        if (section.starts_with("extra shape ")) {
+            const auto mesh = sectionRaw.substr(12);
+            auto it = std::ranges::find_if(saved.extraShapes, [&](const ExtraShape& e) { return e.mesh == mesh; });
+            if (it == saved.extraShapes.end()) {
+                saved.extraShapes.push_back({ mesh });
+                it = std::prev(saved.extraShapes.end());
+            }
+            if (key == "kind") it->perVertex = Lower(value) == "points";
+            else if (key == "margin") it->margin = std::max(0.0f, ToFloat(value, 0.3f));
+            else if (key == "penetration") it->penetration = std::max(0.0f, ToFloat(value, 1.0f));
+            continue;
+        }
+
         if (section.starts_with("shape ")) {
             auto& shape = saved.shapes[sectionRaw.substr(6)];
             if (key == "margin") shape.margin = ToFloat(value, 1.0f);
             else if (key == "penetration") shape.penetration = ToFloat(value, 1.0f);
             else if (key == "allowtags") shape.allowTags = SplitList(value, ',');
+            else if (key == "blocktags") shape.blockTags = SplitList(value, ',');
+            else if (key == "skinthreshold") shape.skinThreshold = std::clamp(ToFloat(value, 0.0f), 0.0f, 0.95f);
             continue;
         }
 
@@ -262,6 +279,7 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << "ShowOnBody = " << (showOnBody ? 1 : 0) << "\n";
     file << "RaceMenuKeep = " << (raceMenuKeep ? 1 : 0) << "\n";
     file << std::format("RaceMenuDelay = {:.2f}\n", raceMenuDelay);
+    file << "RaceMenuLive = " << (raceMenuLive ? 1 : 0) << "\n";
 
     if (!ranges.empty()) {
         file << "\n[Ranges]\n";
@@ -314,6 +332,18 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
             tags += (tags.empty() ? "" : ",") + tag;
         }
         file << "AllowTags = " << tags << "\n";
+        std::string blocked;
+        for (const auto& tag : shape.blockTags) {
+            blocked += (blocked.empty() ? "" : ",") + tag;
+        }
+        file << "BlockTags = " << blocked << "\n";
+        file << std::format("SkinThreshold = {:.3f}\n", shape.skinThreshold);
+    }
+
+    for (const auto& extra : saved.extraShapes) {
+        file << "\n[Extra Shape " << extra.mesh << "]\n";
+        file << "Kind = " << (extra.perVertex ? "points" : "triangles") << "\n";
+        file << std::format("Margin = {:.4f}\nPenetration = {:.4f}\n", extra.margin, extra.penetration);
     }
 
     if (!cbpc.empty()) {

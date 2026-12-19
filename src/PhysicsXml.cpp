@@ -64,17 +64,10 @@ namespace PhysicsXml
         // a named one starts from what it extends (or from the current default).
         void ReadDefault(Templates& a_templates, pugi::xml_node a_element)
         {
+            // same as FSMP: start from what it extends (missing/empty = the current unnamed default)
             const std::string name = a_element.attribute("name").as_string();
             const std::string extends = a_element.attribute("extends").as_string();
-
-            Props base;
-            if (!extends.empty()) {
-                base = FindTemplate(a_templates, extends);
-            } else if (a_templates.contains(name)) {
-                base = a_templates.at(name);
-            } else {
-                base = a_templates.at("");
-            }
+            Props base = FindTemplate(a_templates, extends);
             Merge(base, a_element);
             a_templates[name] = std::move(base);
         }
@@ -231,7 +224,11 @@ namespace PhysicsXml
                 if (!existing) {
                     node.text().set(FormatFloat(old).c_str());
                 }
-                SetNumber(node.text(), old, a_t.gravity, a_changed);
+                // FSMP clamps gravity-factor to 0..1. Above 1 the same drop is made with extra weight.
+                SetNumber(node.text(), old, std::min(a_t.gravity, 1.0f), a_changed);
+                if (a_t.gravity > 1.0f) {
+                    ScaleText(a_bone, "mass", a_t.gravity, 0.0001f, big, a_changed);
+                }
             } else if (a_t.hang > 0.0f) {
                 if (auto node = a_bone.child("gravity-factor")) {
                     const float old = ParseFloat(node.text().as_string()).value_or(1.0f);
@@ -288,13 +285,99 @@ namespace PhysicsXml
             }
         }
 
+        // <stiffspring-constraint>: keeps the two bones between min and max distance (x their starting distance)
+        void ApplyStiffSpring(pugi::xml_node a_spring, const PartTune& a_t, int& a_changed)
+        {
+            constexpr float big = 1e9f;
+            const float     hangSoft = a_t.hang > 0.0f ? Lerp(1.0f, 0.08f, a_t.hang) : 1.0f;
+            const float     hangRoom = a_t.hang > 0.0f ? Lerp(1.0f, 3.0f, a_t.hang) : 1.0f;
+            const auto&     adv = a_t.adv;
+            const float     stiff = a_t.firmness * adv.stiffness[a_t.hangAxis] * hangSoft;
+            ScaleText(a_spring, "stiffness", stiff, 0.0f, big, a_changed);
+            ScaleText(a_spring, "damping", a_t.calm * adv.springDamping[a_t.hangAxis], 0.0f, big, a_changed);
+
+            const float room = a_t.range * hangRoom;
+            if (auto node = a_spring.child("maxDistanceFactor")) {
+                if (auto v = ParseFloat(node.text().as_string())) {
+                    SetNumber(node.text(), *v, 1.0f + (*v - 1.0f) * room * adv.upperLimit[a_t.hangAxis], a_changed);
+                }
+            }
+            if (auto node = a_spring.child("minDistanceFactor")) {
+                if (auto v = ParseFloat(node.text().as_string())) {
+                    SetNumber(node.text(), *v, std::max(0.0f, 1.0f - (1.0f - *v) * room * adv.lowerLimit[a_t.hangAxis]), a_changed);
+                }
+            }
+        }
+
+        // <conetwist-constraint>: a joint with angle limits (X = twist, Y = plane, Z = cone)
+        void ApplyConeTwist(pugi::xml_node a_spring, const PartTune& a_t, int& a_changed)
+        {
+            const auto& adv = a_t.adv;
+            const float hangRoom = a_t.hang > 0.0f ? Lerp(1.0f, 2.0f, a_t.hang) : 1.0f;
+            auto        scaleAngle = [&](std::initializer_list<const char*> a_names, float a_factor) {
+                for (auto name : a_names) {
+                    if (auto node = a_spring.child(name)) {
+                        if (auto v = ParseFloat(node.text().as_string())) {
+                            SetNumber(node.text(), *v, std::clamp(*v * a_factor, 0.0f, 3.14f), a_changed);
+                        }
+                    }
+                }
+            };
+            const float range = a_t.range * hangRoom;
+            scaleAngle({ "twistSpan", "twistLimit", "limitX" }, range * 0.5f * (adv.angLowerLimit.x + adv.angUpperLimit.x));
+            scaleAngle({ "swingSpan2", "planeLimit", "limitY" }, range * 0.5f * (adv.angLowerLimit.y + adv.angUpperLimit.y));
+            scaleAngle({ "swingSpan1", "coneLimit", "limitZ" }, range * 0.5f * (adv.angLowerLimit.z + adv.angUpperLimit.z));
+            // softer limits when less firm (0 = hard stop, 1 = soft)
+            if (auto node = a_spring.child("limitSoftness")) {
+                if (auto v = ParseFloat(node.text().as_string())) {
+                    SetNumber(node.text(), *v, std::clamp(*v / std::max(a_t.firmness, 0.01f), 0.0f, 1.0f), a_changed);
+                }
+            }
+        }
+
+        const char* SpringTag(SpringKind a_kind)
+        {
+            switch (a_kind) {
+            case SpringKind::StiffSpring:
+                return "stiffspring-constraint";
+            case SpringKind::ConeTwist:
+                return "conetwist-constraint";
+            default:
+                return "generic-constraint";
+            }
+        }
+
         bool IsShape(std::string_view a_tag)
         {
             return a_tag == "per-triangle-shape" || a_tag == "per-vertex-shape";
         }
 
-        void ApplyShape(pugi::xml_node a_shape, const ShapeTune& a_t, int& a_changed)
+        void ApplyShape(pugi::xml_node a_shape, const ShapeTune& a_t, int& a_changed, const std::vector<std::string>& a_movingBones)
         {
+            // only skin that a moving bone controls strongly takes part in collision (FSMP <weight-threshold>)
+            if (a_t.skinThreshold > 0.0f) {
+                for (const auto& bone : a_movingBones) {
+                    pugi::xml_node existing;
+                    for (auto child : a_shape.children("weight-threshold")) {
+                        if (std::string_view(child.attribute("bone").as_string()) == bone) {
+                            existing = child;
+                        }
+                    }
+                    const float old = existing ? ParseFloat(existing.text().as_string()).value_or(0.0f) : 0.0f;
+                    if (a_t.skinThreshold > old) {
+                        auto node = existing ? existing : a_shape.append_child("weight-threshold");
+                        if (!existing) {
+                            node.append_attribute("bone") = bone.c_str();
+                        }
+                        node.text().set(FormatFloat(a_t.skinThreshold).c_str());
+                        ++a_changed;
+                        if (t_log && t_log->size() < kMaxLog) {
+                            t_log->push_back(std::format("{}  skin threshold {}  {} -> {}", t_owner, bone, FormatFloat(old), FormatFloat(a_t.skinThreshold)));
+                        }
+                    }
+                }
+            }
+
             ScaleText(a_shape, "margin", a_t.margin, 0.0f, 1e6f, a_changed);
             ScaleText(a_shape, "prenetration", a_t.penetration, 0.0f, 1e6f, a_changed);
             ScaleText(a_shape, "penetration", a_t.penetration, 0.0f, 1e6f, a_changed);
@@ -312,6 +395,19 @@ namespace PhysicsXml
                 }
                 a_shape.remove_child(node);
                 ++a_changed;
+            }
+            for (const auto& tag : a_t.blockTags) {
+                bool already = false;
+                for (auto child : a_shape.children("no-collide-with-tag")) {
+                    already |= Trim(child.text().as_string()) == tag;
+                }
+                if (!already) {
+                    a_shape.append_child("no-collide-with-tag").text().set(tag.c_str());
+                    ++a_changed;
+                    if (t_log && t_log->size() < kMaxLog) {
+                        t_log->push_back(std::format("{}  no longer collides with  {}", t_owner, tag));
+                    }
+                }
             }
         }
 
@@ -363,7 +459,41 @@ namespace PhysicsXml
         }
 
         Templates boneTemplates{ { "", {} } };
-        Templates springTemplates{ { "", {} } };
+        std::array<Templates, 3> springTemplates{ Templates{ { "", {} } }, Templates{ { "", {} } }, Templates{ { "", {} } } };
+        int       groupCount = 0;
+
+        auto springKind = [](std::string_view a_tag) -> std::optional<SpringKind> {
+            if (a_tag == "generic-constraint") return SpringKind::Generic;
+            if (a_tag == "stiffspring-constraint") return SpringKind::StiffSpring;
+            if (a_tag == "conetwist-constraint") return SpringKind::ConeTwist;
+            return std::nullopt;
+        };
+        auto defaultKind = [](std::string_view a_tag) -> std::optional<SpringKind> {
+            if (a_tag == "generic-constraint-default") return SpringKind::Generic;
+            if (a_tag == "stiffspring-constraint-default") return SpringKind::StiffSpring;
+            if (a_tag == "conetwist-constraint-default") return SpringKind::ConeTwist;
+            return std::nullopt;
+        };
+        // a spring or a spring default, inside or outside a <constraint-group>; true if handled
+        auto readSpring = [&](pugi::xml_node a_element, int a_group) {
+            const std::string_view tag = a_element.name();
+            if (auto kind = defaultKind(tag)) {
+                ReadDefault(springTemplates[static_cast<int>(*kind)], a_element);
+                return true;
+            }
+            if (auto kind = springKind(tag)) {
+                Spring spring;
+                spring.kind = *kind;
+                spring.group = a_group;
+                spring.bodyA = a_element.attribute("bodyA").as_string();
+                spring.bodyB = a_element.attribute("bodyB").as_string();
+                spring.props = FindTemplate(springTemplates[static_cast<int>(*kind)], a_element.attribute("template").as_string());
+                Merge(spring.props, a_element);
+                file->springs.push_back(std::move(spring));
+                return true;
+            }
+            return false;
+        };
         std::unordered_map<std::string, std::size_t> boneIndex;
 
         for (auto element : system.children()) {
@@ -386,15 +516,15 @@ namespace PhysicsXml
                     boneIndex[bone.name] = file->bones.size();
                     file->bones.push_back(std::move(bone));
                 }
-            } else if (tag == "generic-constraint-default") {
-                ReadDefault(springTemplates, element);
-            } else if (tag == "generic-constraint") {
-                Spring spring;
-                spring.bodyA = element.attribute("bodyA").as_string();
-                spring.bodyB = element.attribute("bodyB").as_string();
-                spring.props = FindTemplate(springTemplates, element.attribute("template").as_string());
-                Merge(spring.props, element);
-                file->springs.push_back(std::move(spring));
+            } else if (readSpring(element, -1)) {
+                // handled
+            } else if (tag == "constraint-group") {
+                const int group = groupCount++;
+                for (auto child : element.children()) {
+                    if (child.type() == pugi::node_element) {
+                        readSpring(child, group);
+                    }
+                }
             } else {
                 file->passthrough.push_back(element);
                 if (IsShape(tag)) {
@@ -406,6 +536,12 @@ namespace PhysicsXml
                     }
                     for (auto child : element.children("no-collide-with-tag")) {
                         shape.noCollideTags.emplace_back(Trim(child.text().as_string()));
+                    }
+                    for (auto child : element.children("can-collide-with-tag")) {
+                        shape.canCollideTags.emplace_back(Trim(child.text().as_string()));
+                    }
+                    if (auto shared = element.child("shared")) {
+                        shape.shared = std::string(Trim(shared.text().as_string()));
                     }
                     shape.margin = ParseFloat(element.child("margin").text().as_string()).value_or(0.0f);
                     auto pen = element.child("prenetration");
@@ -444,9 +580,12 @@ namespace PhysicsXml
         for (auto& spring : file->springs) {
             const auto& owner = isDynamic(spring.bodyA) || !isDynamic(spring.bodyB) ? spring.bodyA : spring.bodyB;
             spring.part = ClassifyBone(owner);
-            file->parts[static_cast<int>(spring.part)].springs++;
+            auto& info = file->parts[static_cast<int>(spring.part)];
+            info.springs++;
+            (spring.kind == SpringKind::Generic ? info.genericSprings : spring.kind == SpringKind::StiffSpring ? info.stiffSprings : info.coneSprings)++;
         }
 
+        file->groups = groupCount;
         logger::info("Read {}: {} bones, {} springs, {} body bones", a_dataPath, file->bones.size(), file->springs.size(), file->BodyBones());
         return file;
     }
@@ -497,15 +636,45 @@ namespace PhysicsXml
             }
         }
 
+        // springs are written out in full (no templates), loose ones first, then each group
+        std::vector<pugi::xml_node> groups;
+        for (int g = 0; g < a_file.groups; ++g) {
+            groups.push_back(pugi::xml_node{});
+        }
         for (const auto& spring : a_file.springs) {
-            auto element = system.append_child("generic-constraint");
+            pugi::xml_node parent = system;
+            if (spring.group >= 0 && spring.group < a_file.groups) {
+                if (!groups[spring.group]) {
+                    groups[spring.group] = system.append_child("constraint-group");
+                }
+                parent = groups[spring.group];
+            }
+            auto element = parent.append_child(SpringTag(spring.kind));
             element.append_attribute("bodyA") = spring.bodyA.c_str();
             element.append_attribute("bodyB") = spring.bodyB.c_str();
             for (const auto& [tag, node] : spring.props) {
                 element.append_copy(node);
             }
             t_owner = std::format("spring {} -> {}", spring.bodyB, spring.bodyA);
-            ApplySpring(element, parts[static_cast<int>(spring.part)], changed);
+            const auto& tune = parts[static_cast<int>(spring.part)];
+            switch (spring.kind) {
+            case SpringKind::StiffSpring:
+                ApplyStiffSpring(element, tune, changed);
+                break;
+            case SpringKind::ConeTwist:
+                ApplyConeTwist(element, tune, changed);
+                break;
+            default:
+                ApplySpring(element, tune, changed);
+                break;
+            }
+        }
+
+        std::vector<std::string> movingBones;
+        for (const auto& bone : a_file.bones) {
+            if (bone.dynamic) {
+                movingBones.push_back(bone.name);
+            }
         }
 
         for (auto node : a_file.passthrough) {
@@ -514,8 +683,31 @@ namespace PhysicsXml
                 auto it = a_tuning.shapes.find(node.attribute("name").as_string());
                 if (it != a_tuning.shapes.end()) {
                     t_owner = std::format("shape {}", it->first);
-                    ApplyShape(copy, it->second, changed);
+                    ApplyShape(copy, it->second, changed, movingBones);
                 }
+            }
+        }
+
+        // collision meshes you added yourself (must be inside the same .nif)
+        for (const auto& extra : a_tuning.extraShapes) {
+            const bool exists = extra.mesh.empty() || std::ranges::any_of(a_file.shapes, [&](const ShapeInfo& s) { return s.name == extra.mesh; });
+            if (exists) {
+                continue;
+            }
+            auto element = system.append_child(extra.perVertex ? "per-vertex-shape" : "per-triangle-shape");
+            element.append_attribute("name") = extra.mesh.c_str();
+            element.append_child("tag").text().set(extra.mesh.c_str());
+            element.append_child("margin").text().set(FormatFloat(extra.margin).c_str());
+            if (!extra.perVertex) {
+                element.append_child("prenetration").text().set(FormatFloat(extra.penetration).c_str());
+            }
+            ++changed;
+            if (t_log && t_log->size() < kMaxLog) {
+                t_log->push_back(std::format("added collision shape {} ({})", extra.mesh, extra.perVertex ? "points" : "triangles"));
+            }
+            if (auto it = a_tuning.shapes.find(extra.mesh); it != a_tuning.shapes.end()) {
+                t_owner = std::format("shape {}", extra.mesh);
+                ApplyShape(element, it->second, changed, movingBones);
             }
         }
 

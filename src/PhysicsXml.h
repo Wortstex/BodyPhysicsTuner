@@ -18,18 +18,34 @@ namespace PhysicsXml
         bool        dynamic = false;  // mass > 0, i.e. moved by physics
     };
 
-    struct Spring  // <generic-constraint>
+    // A spring between two bones. FSMP knows three kinds:
+    //  generic    - <generic-constraint>: 6 directions, all the sliders work
+    //  stiffspring - <stiffspring-constraint>: keeps a distance, like a rubber band (firmness, calm, range, hang)
+    //  conetwist  - <conetwist-constraint>: a joint with angle limits only (range, tilt room)
+    enum class SpringKind
     {
+        Generic,
+        StiffSpring,
+        ConeTwist
+    };
+
+    struct Spring
+    {
+        SpringKind  kind = SpringKind::Generic;
         std::string bodyA;
         std::string bodyB;
         Props       props;
         Part        part = Part::Other;
+        int         group = -1;  // index of its <constraint-group>, -1 = none
     };
 
     struct PartInfo
     {
         int                      bones = 0;    // dynamic bones
-        int                      springs = 0;  // generic constraints
+        int                      springs = 0;  // all springs
+        int                      genericSprings = 0;
+        int                      stiffSprings = 0;
+        int                      coneSprings = 0;
         float                    fileGravity = 0.0f;
         std::vector<std::string> boneNames;
     };
@@ -40,6 +56,8 @@ namespace PhysicsXml
         std::string              kind;
         std::vector<std::string> tags;           // its own tags
         std::vector<std::string> noCollideTags;  // tags it ignores
+        std::vector<std::string> canCollideTags;  // if not empty: it ONLY touches these tags
+        std::string              shared = "public";  // public / internal / external / private
         float                    margin = 0.0f;
         float                    penetration = 0.0f;
     };
@@ -53,6 +71,7 @@ namespace PhysicsXml
         std::vector<pugi::xml_node>        passthrough;  // shapes, other constraint types...
         std::array<PartInfo, kPartCount>   parts{};
         std::vector<ShapeInfo>             shapes;
+        int                                groups = 0;  // <constraint-group> count
         std::string                        error;
 
         [[nodiscard]] int BodyBones() const;  // dynamic bones outside "Other"

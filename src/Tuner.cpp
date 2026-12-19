@@ -41,6 +41,9 @@ namespace Tuner
             double      lastApply = 0.0;
             std::string activeFile;
             bool        raceMenuWatch = false;   // a RaceMenu watcher loop is running
+            bool        raceMenuLive = false;    // we un-paused RaceMenu
+            std::vector<BodySize::ShapeReport> shapeReports;
+            bool        shapesInspected = false;
             bool        raceMenuWatchTick = false;
             bool        raceMenuFixing = false;  // a re-apply is already scheduled
 
@@ -520,6 +523,29 @@ namespace Tuner
             }
         }
 
+        void UnpauseRaceMenu()
+        {
+            auto* ui = RE::UI::GetSingleton();
+            if (!ui || !ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                return;
+            }
+            auto menu = ui->GetMenu(RE::RaceSexMenu::MENU_NAME);
+            if (!menu || !menu->menuFlags.all(RE::IMenu::Flag::kPausesGame)) {
+                return;
+            }
+            // remove the flag so closing doesn't un-count a pause we took away
+            menu->menuFlags.reset(RE::IMenu::Flag::kPausesGame);
+            if (ui->numPausesGame > 0) {
+                --ui->numPausesGame;
+            }
+            if (auto* main = RE::Main::GetSingleton()) {
+                main->GetRuntimeData().freezeTime = false;
+            }
+            std::scoped_lock lock(S().mutex);
+            S().raceMenuLive = true;
+            logger::info("RaceMenu un-paused so physics can run");
+        }
+
         // While RaceMenu is open (and you chose to keep the tuning on): every second, check whether
         // RaceMenu's rebuild reset the physics file. If so, wait your delay so everything settles, then put it back.
         void RaceMenuWatch()
@@ -612,6 +638,15 @@ namespace Tuner
                     if (a_event->opening && keep) {
                         // let RaceMenu and other mods finish building the character, then watch for resets
                         RunLater(DelayMs(), RaceMenuWatch);
+                        if (Settings::Get().raceMenuLive) {
+                            // RaceMenu pauses the game, and FSMP stops all physics while the game is paused.
+                            // Un-pause it (like SkyrimSouls does for other menus), one frame later so the pause is counted first.
+                            RunOnMain(UnpauseRaceMenu);
+                        }
+                    }
+                    if (!a_event->opening) {
+                        std::scoped_lock lock(S().mutex);
+                        S().raceMenuLive = false;
                     }
                     if (!a_event->opening) {
                         // RaceMenu rebuilds your character, which resets the physics file. Put the tuning back.
@@ -719,6 +754,22 @@ namespace Tuner
         snap.lastChanges = S().lastChanges;
         snap.lastApplySeconds = S().lastApply;
         snap.raceMenuOpen = RaceMenuOpen();
+        snap.raceMenuLive = S().raceMenuLive;
+        snap.shapeReports = S().shapeReports;
+        if (auto* addon = S().addonID ? RE::TESForm::LookupByID<RE::TESObjectARMA>(S().addonID) : nullptr) {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            auto* base = player ? player->GetActorBase() : nullptr;
+            const int sex = base && base->GetSex() == RE::SEX::kFemale ? 1 : 0;
+            const char* model = addon->bipedModels[sex].GetModel();
+            if (!model || !*model) {
+                model = addon->bipedModels[1 - sex].GetModel();
+            }
+            snap.physicsModel = model ? model : "";
+            if (auto* armor = S().armorID ? RE::TESForm::LookupByID<RE::TESObjectARMO>(S().armorID) : nullptr) {
+                snap.physicsItem = armor->GetName() && *armor->GetName() ? armor->GetName() : std::format("{:08X}", S().armorID);
+            }
+        }
+        snap.shapesInspected = S().shapesInspected;
         snap.activeFile = S().activeFile;
         snap.cbpcFiles = S().cbpcFiles;
         snap.cbpcStatus = S().cbpcStatus;
@@ -867,5 +918,24 @@ namespace Tuner
     {
         std::scoped_lock lock(S().mutex);
         S().normal = a_normal;
+    }
+
+    void InspectShapes(std::vector<std::string> a_extraMeshes)
+    {
+        RunOnMain([extra = std::move(a_extraMeshes)] {
+            std::shared_ptr<PhysicsXml::File> file;
+            {
+                std::scoped_lock lock(S().mutex);
+                file = S().file;
+            }
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (!file || !player) {
+                return;
+            }
+            auto reports = BodySize::InspectShapes(player, *file, extra);
+            std::scoped_lock lock(S().mutex);
+            S().shapeReports = std::move(reports);
+            S().shapesInspected = true;
+        });
     }
 }

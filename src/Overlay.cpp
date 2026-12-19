@@ -1,5 +1,7 @@
 #include "Overlay.h"
 
+#include "BodySize.h"
+
 namespace Overlay
 {
     namespace
@@ -20,6 +22,7 @@ namespace Overlay
             bool                                    axes = false;
             std::vector<Target>                     targets;  // built when file/part change
             std::vector<Marker>                     markers;
+            std::vector<Point>                      cloud;
             bool                                    busy = false;
             std::chrono::steady_clock::time_point   last{};
         };
@@ -96,21 +99,48 @@ namespace Overlay
             return a_x >= -0.1f && a_x <= 1.1f && a_y >= -0.1f && a_y <= 1.1f;
         }
 
+        constexpr std::size_t kMaxPoints = 450;
+
         // main thread
         void Sample()
         {
-            std::vector<Target> targets;
-            bool                axes = false;
+            std::vector<Target>                     targets;
+            std::shared_ptr<const PhysicsXml::File> file;
+            int                                     part = -1;
+            bool                                    axes = false;
             {
                 std::scoped_lock lock(S().mutex);
                 targets = S().targets;
+                file = S().file;
+                part = S().part;
                 axes = S().axes;
             }
             std::vector<Marker> markers;
+            std::vector<Point>  cloud;
             auto*               player = RE::PlayerCharacter::GetSingleton();
             auto*               root = player ? player->Get3D(false) : nullptr;
             auto*               camera = RE::Main::WorldRootCamera();
-            if (root && camera) {
+            if (root && camera && file) {
+                // the part's real skin, wherever physics and animation put it this frame
+                const auto highlight = BodySize::HighlightPart(player, *file, part, kMaxPoints);
+                for (std::size_t i = 0; i < highlight.points.size(); ++i) {
+                    Point p;
+                    p.weight = highlight.weights[i];
+                    if (ToScreen(camera, highlight.points[i], p.x, p.y)) {
+                        cloud.push_back(p);
+                    }
+                }
+                auto centerOf = [&](const std::string& a_bone) -> std::optional<RE::NiPoint3> {
+                    for (const auto& [name, center] : highlight.boneCenters) {
+                        const bool same = name.size() == a_bone.size() &&
+                                          std::ranges::equal(name, a_bone, [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+                        if (same) {
+                            return center;
+                        }
+                    }
+                    return std::nullopt;
+                };
+
                 for (const auto& t : targets) {
                     auto* node = root->GetObjectByName(t.bone);
                     if (!node) {
@@ -118,7 +148,8 @@ namespace Overlay
                     }
                     Marker m;
                     m.name = t.bone;
-                    const auto pos = node->world.translate;
+                    // on the skin this bone moves; the bone itself if it moves no skin we could read
+                    const auto pos = centerOf(t.bone).value_or(node->world.translate);
                     if (!ToScreen(camera, pos, m.x, m.y)) {
                         continue;
                     }
@@ -138,6 +169,7 @@ namespace Overlay
             }
             std::scoped_lock lock(S().mutex);
             S().markers = std::move(markers);
+            S().cloud = std::move(cloud);
             S().busy = false;
         }
     }
@@ -152,6 +184,7 @@ namespace Overlay
                 S().part = -1;
                 S().targets.clear();
                 S().markers.clear();
+                S().cloud.clear();
                 return;
             }
             if (S().file != a_file || S().part != a_part) {
@@ -159,6 +192,7 @@ namespace Overlay
                 S().part = a_part;
                 S().targets = BuildTargets(*a_file, a_part);
                 S().markers.clear();
+                S().cloud.clear();
             }
             S().axes = a_axes;
             const auto now = std::chrono::steady_clock::now();
@@ -182,5 +216,11 @@ namespace Overlay
     {
         std::scoped_lock lock(S().mutex);
         return S().markers;
+    }
+
+    std::vector<Point> Cloud()
+    {
+        std::scoped_lock lock(S().mutex);
+        return S().cloud;
     }
 }

@@ -85,11 +85,25 @@ struct ShapeTune
     float                    margin = 1.0f;       // x multiplier
     float                    penetration = 1.0f;  // x multiplier
     std::vector<std::string> allowTags;           // "no-collide-with-tag" rules that are switched off
+    std::vector<std::string> blockTags;           // "no-collide-with-tag" rules that are added
+    float                    skinThreshold = 0.0f;  // 0 = off; only skin a moving bone controls by more than this collides
 
     bool operator==(const ShapeTune&) const = default;
 };
 
 using ShapeTunes = std::map<std::string, ShapeTune>;  // by shape name
+
+// A collision mesh you added yourself (e.g. an invisible "VirtualTorso" made in Outfit Studio).
+// It must be inside the same .nif the physics file is attached to. Its tag is its mesh name.
+struct ExtraShape
+{
+    std::string mesh;
+    bool        perVertex = false;  // false = triangles (precise), true = points (cheaper)
+    float       margin = 0.3f;      // padding, game units
+    float       penetration = 1.0f; // sink-in allowed, game units (triangles only)
+
+    bool operator==(const ExtraShape&) const = default;
+};
 
 // "Real size": bigger body parts (measured from the real mesh) get more mass.
 struct SizeTune
@@ -102,9 +116,10 @@ struct SizeTune
 
 struct Tuning
 {
-    TuneSet    parts{};
-    ShapeTunes shapes{};
-    SizeTune   size{};
+    TuneSet                 parts{};
+    ShapeTunes              shapes{};
+    SizeTune                size{};
+    std::vector<ExtraShape> extraShapes{};
 
     bool operator==(const Tuning&) const = default;
 };
@@ -141,6 +156,7 @@ struct Settings
     bool  showOnBody = true;        // draw the bones being changed on your real character
     bool  raceMenuKeep = false;     // keep the tuning on while RaceMenu is open
     float raceMenuDelay = 2.0f;     // seconds to wait before (re)applying around RaceMenu
+    bool  raceMenuLive = false;     // un-pause RaceMenu so physics runs there (experimental)
 
     // your own slider limits: slider id -> (min, max)
     std::map<std::string, std::pair<float, float>> ranges;

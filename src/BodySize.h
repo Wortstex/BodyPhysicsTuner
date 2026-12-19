@@ -52,5 +52,26 @@ namespace BodySize
 #ifndef BPT_TEST
     // Measures the actor's body (main thread only). Parts that can't be found are 0.
     Sizes Measure(RE::Actor* a_actor, const PhysicsXml::File& a_file);
+
+    // Where a body part really is on the skinned mesh right now (main thread only):
+    // a sample of its surface points in world space, and for each physics bone the center of the skin it moves.
+    struct Highlight
+    {
+        std::vector<RE::NiPoint3>                     points;
+        std::vector<float>                            weights;      // 0..1, how much of the point belongs to the part
+        std::vector<std::pair<std::string, RE::NiPoint3>> boneCenters;
+    };
+    Highlight HighlightPart(RE::Actor* a_actor, const PhysicsXml::File& a_file, int a_part, std::size_t a_maxPoints);
+
+    // What each collision shape of the file really is on the character (main thread only).
+    struct ShapeReport
+    {
+        std::string                 name;
+        bool                        found = false;      // a mesh with this name is on the character
+        std::uint32_t               vertices = 0;
+        std::array<bool, kPartCount> parts{};           // body parts whose MOVING bones are in this mesh
+        bool                        moves = false;      // any moving bone at all (false = fixed/kinematic)
+    };
+    std::vector<ShapeReport> InspectShapes(RE::Actor* a_actor, const PhysicsXml::File& a_file, const std::vector<std::string>& a_extraMeshes);
 #endif
 }

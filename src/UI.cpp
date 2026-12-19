@@ -58,6 +58,8 @@ namespace UI
             "HIGHER: the part is pulled down harder, sits lower and swings down more after a jump.\n"
             "LOWER: it floats more, as if lighter. 0 = no gravity at all.\n\n"
             "EXAMPLE: 1.0 = normal Earth gravity. 1.5-2 = clearly heavy, settles low.\n\n"
+            "ABOVE 1: FSMP itself never goes above 1.0. For values above 1 the tuner sets gravity to 1 and makes the part "
+            "heavier by the same amount instead - the same extra drop, with a slightly slower swing.\n\n"
             "NOTE: gravity fights the springs. If nothing happens, the springs are too strong: "
             "lower Firmness or raise Let it hang." };
         constexpr Help kHangHelp{ "Let it hang",
@@ -625,6 +627,33 @@ namespace UI
 
                 Spacing();
 
+                // what this part has in YOUR file, so it's clear which sliders can do anything
+                {
+                    std::string kinds;
+                    auto add = [&](int a_count, const char* a_name) {
+                        if (a_count > 0) {
+                            kinds += std::format("{}{} {}", kinds.empty() ? "" : ", ", a_count, a_name);
+                        }
+                    };
+                    add(a_info.genericSprings, "standard");
+                    add(a_info.stiffSprings, "rubber-band");
+                    add(a_info.coneSprings, "joint");
+                    TextDisabled("In your file: %d moving bones, %d springs%s%s%s", a_info.bones, a_info.springs,
+                        kinds.empty() ? "" : " (", kinds.c_str(), kinds.empty() ? "" : ")");
+                    HelpMarker("What works for this part",
+                        "Every slider changes something in your physics file. Which ones can, depends on what the file uses for this part:\n\n"
+                        "MOVING BONES: Weight, Gravity, Calm, Bounce, Real size and the bone rows in Advanced.\n"
+                        "STANDARD springs (generic): every slider.\n"
+                        "RUBBER-BAND springs (stiffspring - keep a distance): Firmness, Calm, Range, Let it hang.\n"
+                        "JOINT springs (cone-twist - angle limits only): Range, Let it hang, Firmness (how soft the limit is) and the Tilt room rows.\n\n"
+                        "Open 'What changed' at the top after a change to see exactly what was edited.");
+                    if (a_info.springs == 0) {
+                        TextColored(kYellow, "%s", "No springs for this part: only Weight, Gravity, Calm, Bounce and Real size can change it.");
+                    } else if (a_info.genericSprings == 0) {
+                        TextColored(kYellow, "%s", "No standard springs here: Sag, Bounce limits and some Advanced rows have nothing to change.");
+                    }
+                }
+
                 // gravity: checkbox + slider
                 AlignTextToFramePadding();
                 Text("%s", kGravityHelp.label);
@@ -685,31 +714,401 @@ namespace UI
         }
 
         // ---------------- collision tab ----------------
-        void CollisionTab(const PhysicsXml::File& a_file)
+        // ---------------- collision tab ----------------
+        bool SameTag(const std::string& a, const std::string& b)
         {
-            TextWrapped("%s",
-                "HOW COLLISION WORKS IN SMP\n"
-                "Every physics part (breasts, butt, belly, the body itself, hair, clothes...) has an invisible collision skin "
-                "with a name tag, like 'Lbreast' or 'body'. When two skins touch, SMP pushes them apart, so they rest on each "
-                "other instead of passing through.\n\n"
-                "Each block below is one collision skin from your physics file.\n"
-                "- Padding: how far from it things are stopped.\n"
-                "- Sink-in allowed: how deep things may go in before they are pushed out.\n"
-                "- Passes through: TICKED tags are ignored - this skin and that part go through each other. UNTICK a tag to make "
-                "them touch and push each other.");
-            TextColored(kYellow, "%s",
-                "Why are some ticked? The file author made those parts pass through on purpose, usually because they touch all the "
-                "time (the breasts lie on the body) and colliding there can shake. Untick one at a time and check.");
-            TextDisabled("%s", "Example: on the body shape, untick Lbreast and Rbreast -> the breasts rest on the chest and arms instead of sinking in.");
-            Spacing();
+            return a.size() == b.size() && std::ranges::equal(a, b, [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
+        }
 
-            for (const auto& shape : a_file.shapes) {
+        bool HasTag(const std::vector<std::string>& a_list, const std::string& a_tag)
+        {
+            return std::ranges::any_of(a_list, [&](const std::string& t) { return SameTag(t, a_tag); });
+        }
+
+        std::string Trim(std::string a_text)
+        {
+            const auto first = a_text.find_first_not_of(" \t");
+            if (first == std::string::npos) {
+                return {};
+            }
+            return a_text.substr(first, a_text.find_last_not_of(" \t") - first + 1);
+        }
+
+        std::string LowerCopy(std::string a_text)
+        {
+            std::ranges::transform(a_text, a_text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return a_text;
+        }
+
+        // A short explanation for a collision tag. Tag names are chosen by each mod's author,
+        // so for unknown ones this says what they usually are, not what they certainly are.
+        std::string TagInfo(const std::string& a_tag)
+        {
+            const auto t = LowerCopy(a_tag);
+            if (t == "body") return "The BODY mesh itself (3BA/CBBE). Many hair and clothing mods also use 'body' for their own invisible stand-in body.";
+            if (t == "lbreast" || t == "rbreast") return "3BA's left/right breast collision.";
+            if (t == "belly") return "3BA's belly collision.";
+            if (t == "labia") return "3BA's genital collision.";
+            if (t.starts_with("virtual")) {
+                return "A VIRTUAL (proxy) " + a_tag.substr(7) + ": an invisible, simplified stand-in mesh that hair and clothing mods ship, "
+                       "so their physics can bump into that body part cheaply. It is NOT your real body - just a helper shape that "
+                       "travels with the item. It only exists while you wear such an item.";
+            }
+            if (t.starts_with("male")) return "Used by male bodies (SOS, HIMBO...) and items made for them.";
+            if (t.starts_with("3bca")) return "A tag some items made for 3BA use for their collision pieces. The part after '_' is the item author's own naming.";
+            if (t == "skirt" || t == "cloth" || t == "dress" || t == "cape" || t == "cloak") return "Clothing pieces (skirts, dresses, capes) from SMP outfits.";
+            if (t == "hair" || t == "hairs") return "SMP hair.";
+            if (t == "ground" || t == "floor") return "The floor.";
+            if (t == "vbd" || t == "vbody" || t == "vb") return "Most likely a 'virtual body' stand-in from an item (an invisible helper shape, see Virtual tags).";
+            if (t == "bd") return "Most likely 'body' in an item author's short naming.";
+            if (t == "hd") return "Most likely 'head' in an item author's short naming.";
+            return "A name another mod's author gave their hair, clothing or accessory pieces. Your physics file lists it so the body "
+                   "stays out of that item's way (such items bring their own collision). The letters have no fixed meaning - it "
+                   "depends on the item. It does NOTHING unless you wear an item that uses this tag.";
+        }
+
+        // Does shape a let shape b touch it (looking only at a's own rules, with your changes)?
+        bool Lets(const PhysicsXml::ShapeInfo& a_a, const ShapeTune& a_tuneA, const PhysicsXml::ShapeInfo& a_b)
+        {
+            if (!a_a.canCollideTags.empty()) {
+                return std::ranges::any_of(a_b.tags, [&](const std::string& t) { return HasTag(a_a.canCollideTags, t); });
+            }
+            for (const auto& t : a_b.tags) {
+                const bool listed = HasTag(a_a.noCollideTags, t) && !HasTag(a_tuneA.allowTags, t);
+                if (listed || HasTag(a_tuneA.blockTags, t)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        ShapeTune TuneOf(const std::string& a_name)
+        {
+            const auto it = g_working.shapes.find(a_name);
+            return it != g_working.shapes.end() ? it->second : ShapeTune{};
+        }
+
+        void StoreTune(const std::string& a_name, const ShapeTune& a_tune)
+        {
+            if (a_tune == ShapeTune{}) {
+                g_working.shapes.erase(a_name);
+            } else {
+                g_working.shapes[a_name] = a_tune;
+            }
+        }
+
+        // make a let b touch it (true) or not (false)
+        void SetLets(const PhysicsXml::ShapeInfo& a_a, const PhysicsXml::ShapeInfo& a_b, bool a_on)
+        {
+            auto tune = TuneOf(a_a.name);
+            for (const auto& t : a_b.tags) {
+                if (a_on) {
+                    std::erase_if(tune.blockTags, [&](const std::string& x) { return SameTag(x, t); });
+                    if (HasTag(a_a.noCollideTags, t) && !HasTag(tune.allowTags, t)) {
+                        tune.allowTags.push_back(t);
+                    }
+                } else {
+                    std::erase_if(tune.allowTags, [&](const std::string& x) { return SameTag(x, t); });
+                    if (!HasTag(a_a.noCollideTags, t) && !HasTag(tune.blockTags, t)) {
+                        tune.blockTags.push_back(t);
+                    }
+                }
+            }
+            StoreTune(a_a.name, tune);
+        }
+
+        std::string PartsText(const BodySize::ShapeReport& a_report)
+        {
+            std::string text;
+            for (int i = 0; i < kPartCount; ++i) {
+                if (a_report.parts[i]) {
+                    text += (text.empty() ? "" : ", ") + std::string(PartName(static_cast<Part>(i)));
+                }
+            }
+            return text;
+        }
+
+        // checkboxes laid out like words in a paragraph
+        class Flow
+        {
+        public:
+            Flow()
+            {
+                ImVec2 avail{};
+                GetContentRegionAvail(&avail);
+                _width = avail.x;
+                _spacing = GetFontSize() * 0.8f;
+            }
+            void Next(const char* a_label)
+            {
+                ImVec2 size{};
+                CalcTextSize(&size, a_label, nullptr, true, -1.0f);
+                const float w = GetFrameHeight() + GetFontSize() * 0.4f + size.x;
+                if (_used > 0.0f && _used + _spacing + w <= _width) {
+                    SameLine(0.0f, _spacing);
+                    _used += _spacing + w;
+                } else {
+                    _used = w;
+                }
+            }
+
+        private:
+            float _width = 0, _spacing = 0, _used = 0;
+        };
+
+        void CollisionTab(const PhysicsXml::File& a_file, const Tuner::Snapshot& a_snap)
+        {
+            // your file's shapes + the collision meshes you added yourself
+            std::vector<PhysicsXml::ShapeInfo> shapes = a_file.shapes;
+            std::vector<std::string>           extraNames;
+            for (const auto& extra : g_working.extraShapes) {
+                if (std::ranges::any_of(a_file.shapes, [&](const auto& s2) { return SameTag(s2.name, extra.mesh); })) {
+                    continue;
+                }
+                PhysicsXml::ShapeInfo info;
+                info.name = extra.mesh;
+                info.kind = extra.perVertex ? "per-vertex-shape" : "per-triangle-shape";
+                info.tags = { extra.mesh };
+                info.margin = extra.margin;
+                info.penetration = extra.penetration;
+                shapes.push_back(std::move(info));
+                extraNames.push_back(extra.mesh);
+            }
+            auto isExtra = [&](const std::string& a_name) { return std::ranges::any_of(extraNames, [&](const auto& n) { return SameTag(n, a_name); }); };
+
+            static bool askedOnce = false;
+            if (!askedOnce) {
+                askedOnce = true;
+                Tuner::InspectShapes(extraNames);
+            }
+
+            TextWrapped("%s",
+                "Every collision SHAPE is a whole mesh with an invisible collision skin and one or more name TAGS. When two shapes "
+                "touch, SMP pushes the MOVING one away. Rules (straight from FSMP):");
+            BulletText("%s", "Both shapes must allow each other. If either ignores the other's tag, they pass through.");
+            BulletText("%s", "A shape never collides with itself. Body parts inside the same mesh can't push each other.");
+            BulletText("%s", "Two fixed shapes (nothing in them moves by physics) never collide.");
+            BulletText("%s", "Only moving (physics) bones get pushed. Your real body never gets dented.");
+
+            // ---------------- what each shape is ----------------
+            SeparatorText("Shapes in your physics file");
+            if (SmallButton("Check my character again")) {
+                Tuner::InspectShapes(extraNames);
+            }
+            SetItemTooltip("%s", "Looks at your character's meshes to see what each shape really contains (after equipping or RaceMenu, check again).");
+            if (BeginTable("##shapes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+                TableSetupColumn("Shape (mesh)");
+                TableSetupColumn("Its tags");
+                TableSetupColumn("On your character");
+                TableHeadersRow();
+                for (std::size_t i = 0; i < shapes.size(); ++i) {
+                    const auto& shape = shapes[i];
+                    TableNextRow();
+                    TableNextColumn();
+                    Text("%s", shape.name.c_str());
+                    if (shape.shared != "public") {
+                        SameLine();
+                        TextDisabled("(%s)", shape.shared.c_str());
+                        SetItemTooltip("%s", shape.shared == "private"  ? "private: only touches shapes from this same physics file." :
+                                             shape.shared == "internal" ? "internal: only touches things on the same character." :
+                                             shape.shared == "external" ? "external: only touches OTHER characters, never your own things." :
+                                                                          "Unknown sharing mode; FSMP treats it as public.");
+                    }
+                    TableNextColumn();
+                    std::string tags;
+                    for (const auto& t : shape.tags) {
+                        tags += (tags.empty() ? "" : ", ") + t;
+                    }
+                    Text("%s", tags.empty() ? "(none)" : tags.c_str());
+                    TableNextColumn();
+                    const BodySize::ShapeReport* report = nullptr;
+                    for (const auto& r : a_snap.shapeReports) {
+                        if (SameTag(r.name, shape.name)) {
+                            report = &r;
+                        }
+                    }
+                    if (!a_snap.shapesInspected || !report) {
+                        TextDisabled("%s", "checking...");
+                    } else if (!report->found) {
+                        TextDisabled("%s", "not on you now");
+                        SetItemTooltip("%s", "No mesh with this name is on your character right now: a hidden helper mesh, or it belongs to an item you don't wear.");
+                    } else if (!report->moves) {
+                        Text("%s", "fixed (follows your skeleton)");
+                        SetItemTooltip("%s", "Nothing in this mesh moves by physics. It pushes moving things away, but is never pushed itself.");
+                    } else {
+                        TextColored(kGreen, "moves: %s", PartsText(*report).c_str());
+                        SetItemTooltip("%s", "This mesh contains these physics parts. They can push or be pushed by OTHER shapes - but never by this same shape.");
+                    }
+                }
+                EndTable();
+            }
+
+            // ---------------- the important warning ----------------
+            for (const auto& r : a_snap.shapeReports) {
+                if (r.found && r.moves && r.vertices > 3000) {
+                    TextColored(kYellow, "'%s' is a big mesh (%u points) that contains %s - most likely your whole body. "
+                                         "Those parts can't collide with the rest of that same mesh.",
+                        r.name.c_str(), r.vertices, PartsText(r).c_str());
+                    HelpMarker("Why", "SMP collides one shape with ANOTHER shape. When the breasts are part of the same body mesh as the chest, "
+                                      "there is no second shape for them to rest on. To make them sit ON the body you need a separate "
+                                      "collision mesh for the torso (a 'virtual body' proxy), which has to be added to the body's .nif "
+                                      "in Outfit Studio - this tool can't create meshes. What you CAN do here: let them collide with other "
+                                      "shapes (other characters, clothing, hair, virtual bodies) using the grid below.");
+                }
+            }
+
+            // ---------------- your own collision meshes ----------------
+            SeparatorText("Add your own collision mesh");
+            TextWrapped("%s", "Made an invisible collision mesh in Outfit Studio (for example 'VirtualTorso')? Type its exact mesh name "
+                              "and press Add. The tuner writes it into the physics file for you. See the guide 'Collision proxy - simple guide'.");
+            if (!a_snap.physicsModel.empty()) {
+                Text("%s", "Put the mesh inside this file:");
+                SameLine();
+                TextColored(kYellow, "meshes\\%s", a_snap.physicsModel.c_str());
+                SetItemTooltip("Item: %s\nFSMP only finds collision meshes that are inside the same .nif the physics file belongs to.",
+                    a_snap.physicsItem.empty() ? "(unknown)" : a_snap.physicsItem.c_str());
+            }
+            {
+                static char meshName[64] = "VirtualTorso";
+                SetNextItemWidth(GetFontSize() * 12.0f);
+                InputText("##newMesh", meshName, sizeof(meshName), 0, nullptr, nullptr);
+                SameLine();
+                const std::string name = Trim(std::string(meshName));
+                const bool taken = std::ranges::any_of(shapes, [&](const auto& s2) { return SameTag(s2.name, name); });
+                BeginDisabled(name.empty() || taken);
+                if (Button("Add")) {
+                    g_working.extraShapes.push_back({ name });
+                    g_changed = true;
+                    extraNames.push_back(name);
+                    Tuner::InspectShapes(extraNames);
+                }
+                EndDisabled();
+                if (taken && !name.empty()) {
+                    SameLine();
+                    TextDisabled("%s", "already a shape");
+                }
+                HelpMarker("Mesh name", "The name of the mesh (shape) exactly as it appears in Outfit Studio's mesh list or NifSkope. "
+                                        "Capital letters matter. It also becomes the mesh's collision tag, so it shows up in the grid below.");
+            }
+
+            // ---------------- who touches whom ----------------
+            if (shapes.size() >= 2) {
+                SeparatorText("Who touches whom");
+                TextWrapped("%s", "Tick a box to make two shapes collide, untick to let them pass through. It changes both shapes' rules at once.");
+                const int n = static_cast<int>(shapes.size());
+                if (BeginTable("##touch", n + 1, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX)) {
+                    TableSetupColumn("");
+                    for (const auto& shape : shapes) {
+                        TableSetupColumn(shape.name.c_str());
+                    }
+                    TableHeadersRow();
+                    for (int i = 0; i < n; ++i) {
+                        TableNextRow();
+                        TableNextColumn();
+                        Text("%s", shapes[i].name.c_str());
+                        for (int j = 0; j < n; ++j) {
+                            TableNextColumn();
+                            PushID(i * 1000 + j);
+                            if (i == j) {
+                                TextDisabled("%s", "  -");
+                                SetItemTooltip("%s", "A shape never collides with itself.");
+                            } else {
+                                const auto tuneI = TuneOf(shapes[i].name);
+                                const auto tuneJ = TuneOf(shapes[j].name);
+                                bool on = Lets(shapes[i], tuneI, shapes[j]) && Lets(shapes[j], tuneJ, shapes[i]);
+                                const bool whitelist = !shapes[i].canCollideTags.empty() || !shapes[j].canCollideTags.empty();
+                                BeginDisabled(whitelist);
+                                if (Checkbox("##pair", &on)) {
+                                    SetLets(shapes[i], shapes[j], on);
+                                    SetLets(shapes[j], shapes[i], on);
+                                    g_changed = true;
+                                }
+                                EndDisabled();
+                                SetItemTooltip("%s", whitelist ? "One of these shapes uses an 'only collide with' list; change it in the file itself." :
+                                                     (on ? "These two collide. Untick to let them pass through." : "These pass through each other. Tick to make them collide."));
+                            }
+                            PopID();
+                        }
+                    }
+                    EndTable();
+                }
+                TextDisabled("%s", "If a pair starts shaking after you tick it, raise 'Sink-in allowed' on those shapes, or untick it again.");
+            }
+
+            // ---------------- each shape ----------------
+            SeparatorText("Each shape");
+            for (const auto& shape : shapes) {
                 PushID(shape.name.c_str());
-                // work on a copy so untouched shapes don't count as "unsaved changes"
-                const auto found = g_working.shapes.find(shape.name);
-                ShapeTune  tune = found != g_working.shapes.end() ? found->second : ShapeTune{};
-                std::string header = std::format("{}  ({})", shape.name, shape.tags.empty() ? std::string("no tag") : shape.tags.front());
-                if (CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto tune = TuneOf(shape.name);
+                const bool extra = isExtra(shape.name);
+                std::string header = extra ? std::format("{}  (added by you)", shape.name)
+                                           : std::format("{}  ({})", shape.name, shape.tags.empty() ? std::string("no tag") : shape.tags.front());
+                if (extra && CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                    auto it = std::ranges::find_if(g_working.extraShapes, [&](const ExtraShape& e) { return SameTag(e.mesh, shape.name); });
+                    if (it != g_working.extraShapes.end()) {
+                        const BodySize::ShapeReport* report = nullptr;
+                        for (const auto& r : a_snap.shapeReports) {
+                            if (SameTag(r.name, shape.name)) {
+                                report = &r;
+                            }
+                        }
+                        if (report && !report->found) {
+                            TextColored(kRed, "%s", "Not found on your character. Check the exact name, that it's inside the .nif shown above, and that you rebuilt in BodySlide.");
+                        } else if (report && report->moves) {
+                            TextColored(kRed, "It still has weights on moving bones (%s). Remove those bones from it in Outfit Studio - "
+                                              "a collision mesh must not move by itself.", PartsText(*report).c_str());
+                        } else if (report) {
+                            TextColored(kGreen, "%s", "Found on your character and fixed to the skeleton. Good.");
+                        }
+
+                        int kind = it->perVertex ? 1 : 0;
+                        bool kindChanged = RadioButton("Triangles (precise)", &kind, 0);
+                        SameLine();
+                        kindChanged |= RadioButton("Points (cheaper)", &kind, 1);
+                        if (kindChanged) {
+                            it->perVertex = kind == 1;
+                            g_changed = true;
+                        }
+                        HelpMarker("Triangles or points", "TRIANGLES: the whole surface collides - best for a body/torso proxy.\n"
+                                                          "POINTS: only its corners collide - cheaper, fine for small or very dense meshes.");
+                        Label("Padding", 8.0f);
+                        SliderFloat("##xmargin", &it->margin, 0.0f, 3.0f, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
+                        if (IsItemDeactivatedAfterEdit()) {
+                            g_changed = true;
+                        }
+                        HelpMarker("Padding", "WHAT IT IS\nAn invisible cushion around your mesh, in game units (1 = about 1.4 cm).\n\n"
+                                              "HIGHER: things stop further from it.  LOWER: closer contact.\n\nEXAMPLE: 0.3 is a good start.");
+                        if (!it->perVertex) {
+                            Label("Sink-in allowed", 8.0f);
+                            SliderFloat("##xpen", &it->penetration, 0.0f, 5.0f, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
+                            if (IsItemDeactivatedAfterEdit()) {
+                                g_changed = true;
+                            }
+                            HelpMarker("Sink-in allowed", "WHAT IT IS\nHow deep things may go into it before they're pushed out, in game units.\n\n"
+                                                          "LOWER: stricter, may shake.  HIGHER: smoother, more sinking in.\n\nEXAMPLE: 1.0 to start; raise it if it shakes.");
+                        }
+                        if (SmallButton("Remove this mesh")) {
+                            const auto name = it->mesh;
+                            g_working.extraShapes.erase(it);
+                            g_working.shapes.erase(name);
+                            g_changed = true;
+                            PopID();
+                            break;
+                        }
+                    }
+                } else if (!extra && CollapsingHeader(header.c_str(), 0)) {
+                    Label("Ignore weak skin", 8.0f);
+                    SliderFloat("##skinThreshold", &tune.skinThreshold, 0.0f, 0.9f, tune.skinThreshold > 0.0f ? "%.2f" : "off", ImGuiSliderFlags_AlwaysClamp);
+                    if (IsItemDeactivatedAfterEdit()) {
+                        g_changed = true;
+                    }
+                    HelpMarker("Ignore weak skin",
+                        "WHAT IT IS\nOnly skin that a moving bone controls by MORE than this share takes part in collision (FSMP's weight-threshold).\n\n"
+                        "WHY: where a breast joins the chest, the skin is only partly breast. That area touches your torso proxy all the "
+                        "time and causes shaking. Ignoring weak skin leaves only the real breast surface colliding.\n\n"
+                        "HIGHER: only the strongly moving middle of each part collides (smoother, less contact).\n"
+                        "LOWER / off: all of it collides.\n\nEXAMPLE: 0.3-0.5 for the body shape when it collides with a torso proxy.");
+
                     std::string marginFmt = std::format("x%.2f (file {:.3g})", shape.margin);
                     Label("Padding", 8.0f);
                     SliderFloat("##margin", &tune.margin, 0.1f, 50.0f, marginFmt.c_str(), kLog);
@@ -717,9 +1116,9 @@ namespace UI
                         g_changed = true;
                     }
                     HelpMarker("Padding", "WHAT IT IS\nAn invisible cushion around this collision shape.\n\n"
-                                         "HIGHER: hands, hair and other parts stop further away from it, so less sinking in.\n"
-                                         "LOWER: things come closer and can sink in.\n\n"
-                                         "EXAMPLE: hair sinks into the shoulders -> raise Padding on the body shape. Too high looks like hovering.");
+                                          "HIGHER: hands, hair and other parts stop further away from it, so less sinking in.\n"
+                                          "LOWER: things come closer and can sink in.\n\n"
+                                          "EXAMPLE: hair sinks into the shoulders -> raise Padding on the body shape. Too high looks like hovering.");
 
                     std::string penFmt = std::format("x%.2f (file {:.3g})", shape.penetration);
                     Label("Sink-in allowed", 8.0f);
@@ -728,50 +1127,45 @@ namespace UI
                         g_changed = true;
                     }
                     HelpMarker("Sink-in allowed", "WHAT IT IS\nHow deep something may go into this shape before it's pushed back out.\n\n"
-                                                 "LOWER: stricter, almost no sinking in, but can shake/jitter.\n"
-                                                 "HIGHER: softer contact, smoother, more sinking in.\n\n"
-                                                 "EXAMPLE: parts shake when touching -> raise this a little.");
+                                                  "LOWER: stricter, almost no sinking in, but can shake/jitter.\n"
+                                                  "HIGHER: softer contact, smoother, more sinking in.\n\n"
+                                                  "EXAMPLE: parts shake when touching -> raise this a little.");
 
-                    if (!shape.noCollideTags.empty()) {
-                        AlignTextToFramePadding();
-                        Text("%s", "Passes through (ticked) / touches (unticked):");
-                        HelpMarker("Passes through", "WHAT IT IS\nTicked = this shape passes through those parts as if they weren't there.\n"
-                                                              "Unticked = they collide and push each other.\n\n"
-                                                              "EXAMPLE: untick 'Lbreast' and 'Rbreast' on the body shape so the breasts rest ON the body "
-                                                              "instead of sinking into it. If it starts to shake, raise Sink-in allowed or tick it again.");
-                        // lay the checkboxes out like words in a paragraph: next line when the row is full
-                        ImVec2 avail{};
-                        GetContentRegionAvail(&avail);
-                        const float spacing = GetFontSize() * 0.8f;
-                        float       used = 0.0f;
-                        for (const auto& tag : shape.noCollideTags) {
-                            const bool allowed = std::ranges::find(tune.allowTags, tag) != tune.allowTags.end();
-                            bool       ignored = !allowed;
-                            ImVec2     textSize{};
-                            CalcTextSize(&textSize, tag.c_str(), nullptr, false, -1.0f);
-                            const float width = GetFrameHeight() + GetFontSize() * 0.4f + textSize.x;
-                            if (used > 0.0f && used + spacing + width <= avail.x) {
-                                SameLine(0.0f, spacing);
-                                used += spacing + width;
-                            } else {
-                                used = width;
-                            }
-                            if (Checkbox(tag.c_str(), &ignored)) {
-                                if (ignored) {
-                                    std::erase(tune.allowTags, tag);
-                                } else {
-                                    tune.allowTags.push_back(tag);
-                                }
-                                g_changed = true;
-                            }
+                    // tags of OTHER items (not shapes in this file) - grouped and explained
+                    std::vector<std::string> otherTags;
+                    for (const auto& tag : shape.noCollideTags) {
+                        const bool inFile = std::ranges::any_of(shapes, [&](const auto& s2) { return HasTag(s2.tags, tag); });
+                        if (!inFile) {
+                            otherTags.push_back(tag);
                         }
                     }
+                    if (!otherTags.empty()) {
+                        std::string node = std::format("Tags of other items this shape ignores ({})", otherTags.size());
+                        if (TreeNode(node.c_str())) {
+                            TextWrapped("%s", "These are NOT parts of your body. They are names used by hair, clothing and accessory mods "
+                                              "(and their invisible 'virtual' helper meshes). Ticked = passes through that item. "
+                                              "They only matter while you wear such an item. Hover a tag to see what it usually is.");
+                            Flow flow;
+                            for (const auto& tag : otherTags) {
+                                flow.Next(tag.c_str());
+                                bool ignored = !HasTag(tune.allowTags, tag);
+                                if (Checkbox(tag.c_str(), &ignored)) {
+                                    if (ignored) {
+                                        std::erase_if(tune.allowTags, [&](const std::string& x) { return SameTag(x, tag); });
+                                    } else {
+                                        tune.allowTags.push_back(tag);
+                                    }
+                                    g_changed = true;
+                                }
+                                SetItemTooltip("%s", TagInfo(tag).c_str());
+                            }
+                            TreePop();
+                        }
+                    } else {
+                        TextDisabled("%s", "No other items' tags on this shape.");
+                    }
                 }
-                if (tune == ShapeTune{}) {
-                    g_working.shapes.erase(shape.name);
-                } else {
-                    g_working.shapes[shape.name] = tune;
-                }
+                StoreTune(shape.name, tune);
                 PopID();
             }
 
@@ -1051,6 +1445,11 @@ namespace UI
             const float H = io->DisplaySize.y;
             const ImU32 axisColor[3] = { IM_COL32(255, 80, 80, 255), IM_COL32(90, 230, 90, 255), IM_COL32(110, 160, 255, 255) };
             const char* axisName[3] = { "X", "Y", "Z" };
+            // the part's real skin: small dots, brighter where it belongs to the part more
+            for (const auto& point : Overlay::Cloud()) {
+                const int alpha = static_cast<int>(60 + 150 * point.weight);
+                Draw::AddCircleFilled(list, ImVec2{ point.x * W, point.y * H }, 1.8f, IM_COL32(255, 165, 60, alpha), 6);
+            }
             for (const auto& m : Overlay::Markers()) {
                 const ImVec2 p{ m.x * W, m.y * H };
                 if (m.hasAxes) {
@@ -1207,6 +1606,23 @@ namespace UI
             if (raceChanged) {
                 settings.raceMenuKeep = raceMode == 1;
                 settings.Save();
+            }
+            BeginDisabled(!settings.raceMenuKeep);
+            Indent(GetFontSize() * 1.5f);
+            if (Checkbox("Run physics in RaceMenu (experimental)", &settings.raceMenuLive)) {
+                settings.Save();
+            }
+            Unindent(GetFontSize() * 1.5f);
+            EndDisabled();
+            HelpMarker("Run physics in RaceMenu",
+                "WHY NOTHING MOVES IN RACEMENU\nRaceMenu pauses the game, and FSMP (by design) stops ALL physics while the game is paused "
+                "and while RaceMenu is open. So even with your tuning on, nothing can move there.\n\n"
+                "THIS OPTION un-pauses RaceMenu (the same trick SkyrimSouls uses for other menus), so FSMP keeps simulating and you see the "
+                "physics while you edit.\n\n"
+                "DOWNSIDES: the world keeps running while you're in RaceMenu (time passes, NPCs act). It is experimental: if RaceMenu "
+                "misbehaves or crashes, turn it off.");
+            if (a_snap.raceMenuOpen) {
+                TextColored(a_snap.raceMenuLive ? kGreen : kYellow, "%s", a_snap.raceMenuLive ? "RaceMenu is running live right now." : "RaceMenu is paused right now.");
             }
             HelpMarker("RaceMenu",
                 "WHAT IT IS\nRaceMenu rebuilds your character every time you move a slider there, and that puts back the original physics file.\n\n"
@@ -1379,7 +1795,7 @@ namespace UI
                         }
                     }
                     if (!snap.file->shapes.empty() && BeginTabItem("Collision", nullptr, 0)) {
-                        CollisionTab(*snap.file);
+                        CollisionTab(*snap.file, snap);
                         EndTabItem();
                     }
                     if (BeginTabItem("Size", nullptr, 0)) {

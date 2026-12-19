@@ -30,6 +30,12 @@ namespace Tuner
         std::vector<std::string>                 lastChanges;            // readable list of those values
         double                                   lastApplySeconds = 0.0; // steady clock time of the last successful apply (0 = never)
         bool                                     raceMenuOpen = false;
+        bool                                     raceMenuLive = false;   // RaceMenu was un-paused by us
+
+        std::vector<BodySize::ShapeReport>       shapeReports;           // what each collision shape is on your character
+        bool                                     shapesInspected = false;
+        std::string                              physicsItem;            // name of the item that carries the body physics
+        std::string                              physicsModel;           // its .nif (meshes\...) - added collision meshes go in here
         std::string                              activeFile;              // the generated file your character uses
 
         std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
@@ -58,6 +64,8 @@ namespace Tuner
     void            MeasureAgain();               // re-measure and re-apply
     BodySize::Sizes NormalSize();
     void            SetNormalSize(const BodySize::Sizes& a_normal);  // e.g. from a preset
+
+    void InspectShapes(std::vector<std::string> a_extraMeshes = {});  // look at your character's meshes for the Collision tab
 
     // CBPC (writes CBPC's own config file, then "cbpc reload")
     void ApplyCbpc(std::shared_ptr<const Cbpc::File> a_file, const CbpcTunes& a_tunes);
