@@ -37,7 +37,12 @@ namespace Tuner
             Tuning saved{};
 
             int         lastChanged = 0;
+            std::vector<std::string> lastChanges;
+            double      lastApply = 0.0;
             std::string activeFile;
+            bool        raceMenuWatch = false;   // a RaceMenu watcher loop is running
+            bool        raceMenuWatchTick = false;
+            bool        raceMenuFixing = false;  // a re-apply is already scheduled
 
             std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
             std::string cbpcStatus;
@@ -122,10 +127,30 @@ namespace Tuner
             }
         }
 
+        bool RaceMenuOpen()
+        {
+            auto* ui = RE::UI::GetSingleton();
+            return ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME);
+        }
+
+        // Loading always pauses. RaceMenu pauses unless you chose to keep the tuning on in RaceMenu.
         bool GamePaused()
         {
             auto* ui = RE::UI::GetSingleton();
-            return ui && (ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME));
+            if (!ui) {
+                return false;
+            }
+            return ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || (RaceMenuOpen() && !Settings::Get().raceMenuKeep);
+        }
+
+        int DelayMs()
+        {
+            return static_cast<int>(std::clamp(Settings::Get().raceMenuDelay, 0.5f, 30.0f) * 1000.0f);
+        }
+
+        double NowSeconds()
+        {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
 
         // ------------------------------------------------------------------
@@ -389,6 +414,7 @@ namespace Tuner
                 {
                     std::scoped_lock lock(S().mutex);
                     S().lastChanged = generated.changedValues;
+                    S().lastChanges = generated.changes;
                 }
                 std::ofstream out(GeneratedDir() / keepName, std::ios::binary | std::ios::trunc);
                 out << generated.xml;
@@ -432,6 +458,7 @@ namespace Tuner
                         std::scoped_lock lock(S().mutex);
                         S().tuningActive = !a_request.original;
                         S().activeFile = newPath;
+                        S().lastApply = NowSeconds();
                         S().status = a_request.original ? "Showing the original physics." : "Your tuning is on your character.";
                         S().light = Light::Good;
                     }
@@ -493,6 +520,75 @@ namespace Tuner
             }
         }
 
+        // While RaceMenu is open (and you chose to keep the tuning on): every second, check whether
+        // RaceMenu's rebuild reset the physics file. If so, wait your delay so everything settles, then put it back.
+        void RaceMenuWatch()
+        {
+            if (!RaceMenuOpen() || !Settings::Get().raceMenuKeep) {
+                std::scoped_lock lock(S().mutex);
+                S().raceMenuWatch = false;
+                return;
+            }
+            RE::FormID  addonID = 0;
+            std::string active;
+            bool        tuned = false;
+            {
+                std::scoped_lock lock(S().mutex);
+                if (S().raceMenuWatch && !S().raceMenuWatchTick) {
+                    return;  // another loop is already running
+                }
+                S().raceMenuWatch = true;
+                S().raceMenuWatchTick = false;
+                addonID = S().addonID;
+                active = S().activeFile;
+                tuned = S().active && !S().active->original;
+            }
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            auto* addon = addonID ? RE::TESForm::LookupByID<RE::TESObjectARMA>(addonID) : nullptr;
+            auto  again = [] {
+                RunLater(1000, [] {
+                    {
+                        std::scoped_lock lock(S().mutex);
+                        S().raceMenuWatchTick = true;
+                    }
+                    RaceMenuWatch();
+                });
+            };
+            if (!tuned || !player || !addon || !player->Get3D()) {
+                again();
+                return;
+            }
+            const bool sent = DynamicHDT::QueryCurrentPhysicsFile(player, addon, [active, again](std::string a_path) {
+                auto norm = [](std::string p) {
+                    std::ranges::replace(p, '/', '\\');
+                    std::ranges::transform(p, p.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    return p;
+                };
+                bool reset = norm(a_path) != norm(active);
+                if (reset) {
+                    std::scoped_lock lock(S().mutex);
+                    if (S().raceMenuFixing) {
+                        reset = false;
+                    } else {
+                        S().raceMenuFixing = true;
+                    }
+                }
+                if (reset) {
+                    RunLater(DelayMs(), [] {
+                        {
+                            std::scoped_lock lock(S().mutex);
+                            S().raceMenuFixing = false;
+                        }
+                        Restore();
+                    });
+                }
+                again();
+            });
+            if (!sent) {
+                again();
+            }
+        }
+
         // ------------------------------------------------------------------
         // Game events
         // ------------------------------------------------------------------
@@ -511,10 +607,15 @@ namespace Tuner
             RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
             {
                 if (a_event && a_event->menuName == RE::RaceSexMenu::MENU_NAME) {
-                    g_paused = a_event->opening;
+                    const bool keep = Settings::Get().raceMenuKeep;
+                    g_paused = a_event->opening && !keep;
+                    if (a_event->opening && keep) {
+                        // let RaceMenu and other mods finish building the character, then watch for resets
+                        RunLater(DelayMs(), RaceMenuWatch);
+                    }
                     if (!a_event->opening) {
                         // RaceMenu rebuilds your character, which resets the physics file. Put the tuning back.
-                        RunLater(2000, Restore);
+                        RunLater(DelayMs(), Restore);
                     }
                 }
                 return RE::BSEventNotifyControl::kContinue;
@@ -615,6 +716,9 @@ namespace Tuner
         snap.paused = g_paused.load();
         snap.tuningActive = S().tuningActive;
         snap.lastChangedValues = S().lastChanged;
+        snap.lastChanges = S().lastChanges;
+        snap.lastApplySeconds = S().lastApply;
+        snap.raceMenuOpen = RaceMenuOpen();
         snap.activeFile = S().activeFile;
         snap.cbpcFiles = S().cbpcFiles;
         snap.cbpcStatus = S().cbpcStatus;
@@ -757,5 +861,11 @@ namespace Tuner
     {
         std::scoped_lock lock(S().mutex);
         return S().normal;
+    }
+
+    void SetNormalSize(const BodySize::Sizes& a_normal)
+    {
+        std::scoped_lock lock(S().mutex);
+        S().normal = a_normal;
     }
 }

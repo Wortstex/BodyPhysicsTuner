@@ -20,6 +20,9 @@ Install the zip with Vortex or MO2. That's it.
 3. Pick a body part tab and move the sliders. Hover **(?)** to see what a slider does.
 4. Press **Save** when you like it.
 
+Changes not visible? Open the **Settings** tab: "Keep the game running" must be on (the menu framework freezes time by default).
+Right-click any slider for your own min/max. Presets are in the **Settings** tab.
+
 Gravity doing nothing? The springs are holding the part up. Use **Let it hang** or lower **Firmness**.
 
 ## Good to know

@@ -62,6 +62,7 @@ namespace PhysicsXml
     {
         std::string xml;
         int         changedValues = 0;  // how many numbers differ from the original file
+        std::vector<std::string> changes;  // readable list (first 400), e.g. "L Breast01  mass  2 -> 6"
     };
 
     std::shared_ptr<File> Load(const std::string& a_dataPath);

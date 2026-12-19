@@ -136,7 +136,27 @@ struct Settings
     bool npcsOn = false;  // your saved tuning is also put on NPCs near you
     int  npcMax = 15;     // at most this many NPCs at once
 
+    // menu & behaviour
+    bool  keepGameRunning = true;   // unfreeze time while the tuner page is open, so physics moves
+    bool  showOnBody = true;        // draw the bones being changed on your real character
+    bool  raceMenuKeep = false;     // keep the tuning on while RaceMenu is open
+    float raceMenuDelay = 2.0f;     // seconds to wait before (re)applying around RaceMenu
+
+    // your own slider limits: slider id -> (min, max)
+    std::map<std::string, std::pair<float, float>> ranges;
+
     static Settings& Get();
-    void Load();
-    void Save() const;
+    void Load() { LoadFrom(kIniPath); }
+    void Save() const { SaveTo(kIniPath); }
+    bool LoadFrom(const std::filesystem::path& a_path);
+    bool SaveTo(const std::filesystem::path& a_path) const;
+
+    // named presets: everything above in one file under BodyPhysicsTuner\Presets
+    static std::vector<std::string> ListPresets();
+    static std::filesystem::path    PresetPath(const std::string& a_name);
+    static std::string              CleanPresetName(const std::string& a_name);  // safe file name, "" if nothing left
+    bool                            SavePreset(const std::string& a_name) const;
+    static bool                     DeletePreset(const std::string& a_name);
+
+    static constexpr auto kIniPath = "Data/SKSE/Plugins/BodyPhysicsTuner.ini";
 };

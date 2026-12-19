@@ -1,6 +1,7 @@
 #include "UI.h"
 
 #include "Npcs.h"
+#include "Overlay.h"
 #include "Settings.h"
 #include "Tuner.h"
 
@@ -20,6 +21,11 @@ namespace UI
         CbpcTunes g_cbpc{};              // what the CBPC sliders show
         bool      g_cbpcChanged = false;
         int       g_cbpcFile = 0;
+
+        // "show on my body": which part the open tab edits this frame
+        std::shared_ptr<const PhysicsXml::File> g_overlayFile;
+        int                                     g_overlayPart = -1;
+        bool                                    g_overlayAxes = false;
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -108,72 +114,128 @@ namespace UI
             "LOWER: soft, dead stop, like landing on a pillow.\n\n"
             "EXAMPLE: x0.5 = soft and natural. x2 = bouncy, cartoonish." };
 
-        // advanced rows
+        // advanced rows: each one says what X, Y and Z do.
+        // "Show on my body" draws the real directions on your character: X = red, Y = green, Z = blue.
+#define BPT_AXES "\n\nTHE THREE NUMBERS (see the red/green/blue arrows on your body):\n"
         constexpr const char* kRoomMinusHelp =
-            "WHAT IT IS\nHow far it may move toward the negative side of each axis. For 3BA bones: X- = to one side, "
-            "Y- = backward (into the body), Z- = down.\n\n"
-            "HIGHER: more room that way. Raise Z to let it drop lower.\nLOWER: stops sooner that way.\n\n"
-            "EXAMPLE: Z x2 = can hang twice as low before it stops.";
+            "WHAT IT IS\nHow far the part may move in the MINUS direction of each arrow before it stops (a hard limit)."
+            BPT_AXES
+            "X (red): toward one side.\n"
+            "Y (green): backward, into the body.\n"
+            "Z (blue): DOWN. This is the one that lets it hang lower.\n\n"
+            "HIGHER: more room that way.  LOWER: stops sooner that way.\n\n"
+            "EXAMPLE: X 1, Y 1, Z 2 = same sideways and front/back, but it can drop twice as far down.";
         constexpr const char* kRoomPlusHelp =
-            "WHAT IT IS\nHow far it may move toward the positive side of each axis (for 3BA: Y+ = forward, Z+ = up).\n\n"
-            "HIGHER: more room that way.\nLOWER: stops sooner that way.\n\n"
-            "EXAMPLE: Z x0.5 = can only bounce up half as far when you jump.";
+            "WHAT IT IS\nHow far the part may move in the PLUS direction of each arrow before it stops."
+            BPT_AXES
+            "X (red): toward the other side.\n"
+            "Y (green): forward, away from the body.\n"
+            "Z (blue): UP (how high it bounces when you jump or land).\n\n"
+            "HIGHER: more room that way.  LOWER: stops sooner that way.\n\n"
+            "EXAMPLE: Z 0.5 = bounces up only half as high.";
         constexpr const char* kTiltMinusHelp =
-            "WHAT IT IS\nHow far it may rotate (tip over) in the negative direction around each axis.\n\n"
-            "HIGHER: tips further when you move.\nLOWER: stays more upright.\n\n"
-            "EXAMPLE: X x2 = tips forward/back more when running.";
+            "WHAT IT IS\nHow far the part may TURN in the minus direction around each arrow. Turning around an arrow "
+            "means spinning like a wheel on that arrow as its axle."
+            BPT_AXES
+            "X (red axle): tips forward/backward (nodding).\n"
+            "Y (green axle): tips toward one side (rolling).\n"
+            "Z (blue axle): swings left/right (turning, like shaking 'no').\n\n"
+            "HIGHER: tips further that way.  LOWER: stays more upright.\n\n"
+            "EXAMPLE: X 2 = tips forward/back more when running.";
         constexpr const char* kTiltPlusHelp =
-            "WHAT IT IS\nHow far it may rotate in the positive direction around each axis.\n\n"
-            "HIGHER: tips further.\nLOWER: stays more upright.";
+            "WHAT IT IS\nHow far the part may TURN in the plus direction around each arrow."
+            BPT_AXES
+            "X (red axle): tips forward/backward (the other way).\n"
+            "Y (green axle): tips toward the other side.\n"
+            "Z (blue axle): swings to the other side.\n\n"
+            "HIGHER: tips further.  LOWER: stays more upright.";
         constexpr const char* kStiffHelp =
-            "WHAT IT IS\nThe spring strength per direction (Firmness, but for one axis at a time).\n\n"
-            "HIGHER: holds its place firmly in that direction.\nLOWER: gives way in that direction.\n\n"
-            "EXAMPLE: Z x0.2 with X/Y x1 = drops down under gravity but doesn't swing more side to side.";
+            "WHAT IT IS\nThe spring strength along each arrow (Firmness, one direction at a time). "
+            "It pulls the part back to its resting place."
+            BPT_AXES
+            "X (red): how firmly it's held side to side.\n"
+            "Y (green): how firmly it's held front/back.\n"
+            "Z (blue): how firmly it's held UP. Lower Z = gravity pulls it down further.\n\n"
+            "HIGHER: holds its place that way.  LOWER: gives way that way.\n\n"
+            "EXAMPLE: X 1, Y 1, Z 0.2 = drops down a lot under gravity, but sways sideways the same as before.";
         constexpr const char* kTiltStiffHelp =
-            "WHAT IT IS\nHow strongly it is turned back to its original angle.\n\n"
-            "HIGHER: stays pointing the way it was modeled.\nLOWER: tips and droops more easily.\n\n"
-            "EXAMPLE: lower it if the part slides down but keeps pointing forward unnaturally.";
+            "WHAT IT IS\nHow strongly it is turned back to its original angle, around each arrow."
+            BPT_AXES
+            "X (red axle): resists tipping forward/back.\n"
+            "Y (green axle): resists tipping to the sides.\n"
+            "Z (blue axle): resists swinging left/right.\n\n"
+            "HIGHER: keeps pointing the way it was modeled.  LOWER: tips and droops more easily.\n\n"
+            "EXAMPLE: lower X if the part drops but keeps pointing straight forward unnaturally.";
         constexpr const char* kSpringDampHelp =
-            "WHAT IT IS\nHow quickly movement settles in each direction (Calm, per axis).\n\n"
-            "HIGHER: stops wobbling that way sooner.\nLOWER: keeps wobbling that way longer.\n\n"
-            "EXAMPLE: Z x2 = up/down bounce stops fast, side sway stays lively.";
+            "WHAT IT IS\nHow quickly movement along each arrow settles (Calm, one direction at a time)."
+            BPT_AXES
+            "X (red): side-to-side sway.\n"
+            "Y (green): front/back sway.\n"
+            "Z (blue): up/down bounce.\n\n"
+            "HIGHER: that movement stops sooner.  LOWER: keeps going longer.\n\n"
+            "EXAMPLE: Z 2 = up/down bounce dies quickly, side sway stays lively.";
         constexpr const char* kTiltDampHelp =
-            "WHAT IT IS\nHow quickly rocking/tilting settles.\n\n"
-            "HIGHER: less rocking back and forth.\nLOWER: keeps rocking longer.";
+            "WHAT IT IS\nHow quickly turning/rocking around each arrow settles."
+            BPT_AXES
+            "X (red axle): forward/back rocking.\n"
+            "Y (green axle): side rocking.\n"
+            "Z (blue axle): left/right swinging.\n\n"
+            "HIGHER: stops rocking sooner.  LOWER: rocks longer.";
         constexpr const char* kRestOffsetHelp =
-            "WHAT IT IS\nMoves where the part rests, in game units (1 unit = about 1.4 cm). "
-            "It's fixed to the body (like Sag), so it doesn't care how you're lying.\n\n"
-            "MORE NEGATIVE Z: rests lower.  MORE POSITIVE Y: rests further forward.\n\n"
-            "EXAMPLE: Z -1.5 = sits about 2 cm lower all the time.";
+            "WHAT IT IS\nMoves where the part rests, in game units (1 unit = about 1.4 cm). It's fixed to the body like Sag, "
+            "so it doesn't care how you are lying."
+            BPT_AXES
+            "X (red): minus = one side, plus = other side.\n"
+            "Y (green): minus = back into the body, plus = further forward.\n"
+            "Z (blue): minus = rests LOWER, plus = rests higher.\n\n"
+            "EXAMPLE: X 0, Y 0.5, Z -1.5 = sits a bit further forward and about 2 cm lower.";
         constexpr const char* kRestAngleHelp =
-            "WHAT IT IS\nTilts the resting position, in radians (0.1 = about 6 degrees).\n\n"
-            "EXAMPLE: X +0.15 = points slightly more downward when resting (try both signs, it depends on the bone).";
+            "WHAT IT IS\nTurns the resting position, in radians (0.1 = about 6 degrees)."
+            BPT_AXES
+            "X (red axle): points more down (one sign) or more up (other sign).\n"
+            "Y (green axle): tilts toward one side.\n"
+            "Z (blue axle): turns to point more outward or inward.\n\n"
+            "EXAMPLE: X +0.15 = points a little more down (if it goes up instead, use -0.15).";
         constexpr const char* kLinBounceHelp =
-            "WHAT IT IS\nRebound when it hits its movement limit, per direction.\n\n"
-            "HIGHER: bounces back off the limit.\nLOWER: soft stop.\n\n"
-            "EXAMPLE: Z x0.3 = no 'boing' when it reaches the bottom.";
+            "WHAT IT IS\nHow much it rebounds when it hits its movement limit, per arrow."
+            BPT_AXES
+            "X (red): rebound at the side limits.\n"
+            "Y (green): rebound at the front/back limits.\n"
+            "Z (blue): rebound at the top and bottom limits.\n\n"
+            "HIGHER: springs back off the limit.  LOWER: soft stop.\n\n"
+            "EXAMPLE: Z 0.3 = no 'boing' when it reaches the bottom.";
         constexpr const char* kAngBounceHelp =
-            "WHAT IT IS\nRebound when it hits its tilt limit.\n\nHIGHER: springs back.\nLOWER: soft stop.";
+            "WHAT IT IS\nHow much it rebounds when it reaches its tilt limit, around each arrow."
+            BPT_AXES
+            "X: forward/back tilt limit.  Y: side tilt limit.  Z: left/right swing limit.\n\n"
+            "HIGHER: springs back.  LOWER: soft stop.";
         constexpr const char* kInertiaHelp =
-            "WHAT IT IS\nHow hard it is to start or stop the part turning (resistance to rotation), per axis.\n\n"
-            "HIGHER: turns slowly and steadily, like something heavy.\nLOWER: twists and flicks quickly.\n\n"
-            "EXAMPLE: x2 = smoother, slower rocking when you turn around.";
+            "WHAT IT IS\nHow hard it is to start or stop the part turning, around each arrow (resistance to rotation)."
+            BPT_AXES
+            "X (red axle): forward/back tipping.\n"
+            "Y (green axle): side tipping.\n"
+            "Z (blue axle): left/right swinging.\n\n"
+            "HIGHER: turns slowly and steadily, like something heavy.  LOWER: twists and flicks quickly.\n\n"
+            "EXAMPLE: all three at 2 = smoother, slower rocking when you turn around.";
         constexpr const char* kComHelp =
-            "WHAT IT IS\nMoves the bone's balance point, in game units. Like moving the weight on a pendulum.\n\n"
-            "FURTHER AWAY from the body (Y+ for 3BA): swings more, droops more when tipped.\n"
-            "CLOSER: steadier, swings less.\n\n"
-            "EXAMPLE: Z -1 = the weight sits lower in the part, so it hangs and sways more naturally.";
+            "WHAT IT IS\nMoves the bone's balance point (center of mass), in game units. Like moving the weight on a pendulum."
+            BPT_AXES
+            "X (red): moves the weight to one side - it leans and swings more that way.\n"
+            "Y (green): plus = weight further out front: swings and droops more when tipped. Minus = steadier.\n"
+            "Z (blue): minus = weight sits lower in the part: hangs and sways more naturally.\n\n"
+            "EXAMPLE: X 0, Y 0.5, Z -1 = heavier, more natural swing.";
         constexpr const char* kFrictionHelp =
-            "WHAT IT IS\nHow much it grips instead of sliding when it touches something (arm, other body, clothes).\n\n"
-            "HIGHER: sticks and drags along.\nLOWER: slides off easily.";
+            "WHAT IT IS\nHow much it grips instead of sliding when it touches something (arm, other body, clothes). One number, no direction.\n\n"
+            "HIGHER: sticks and drags along.  LOWER: slides off easily.";
         constexpr const char* kRollingHelp =
-            "WHAT IT IS\nResistance to rolling along a surface it touches.\n\n"
-            "HIGHER: doesn't roll, stays put.\nLOWER: rolls over surfaces more easily.";
+            "WHAT IT IS\nResistance to rolling along a surface it touches. One number.\n\n"
+            "HIGHER: doesn't roll, stays put.  LOWER: rolls over surfaces more easily.";
         constexpr const char* kMarginHelp =
-            "WHAT IT IS\nAn invisible cushion around this part's collision.\n\n"
+            "WHAT IT IS\nAn invisible cushion around this part's collision. One number.\n\n"
             "HIGHER: touches things sooner, sinks into arms and bodies less (can look like it floats a bit).\n"
             "LOWER: closer contact, may sink in more.\n\n"
-            "EXAMPLE: x3 = hands rest on the surface instead of sinking in.";
+            "EXAMPLE: 3 = hands rest on the surface instead of sinking in.";
+#undef BPT_AXES
 
         // size
         constexpr Help kSizeHelp{ "Real size",
@@ -261,37 +323,135 @@ namespace UI
             SetNextItemWidth(-GetFontSize() * 2.5f);
         }
 
+        // ---------------- your own slider limits (right-click a slider) ----------------
+        std::string RangeKey(const char* a_id)
+        {
+            std::string key(a_id);
+            while (key.starts_with("#")) {
+                key.erase(0, 1);
+            }
+            return key;
+        }
+
+        // the slider's min/max: yours if you set one, otherwise the default
+        std::pair<float, float> GetRange(const std::string& a_key, float a_min, float a_max)
+        {
+            const auto& ranges = Settings::Get().ranges;
+            if (auto it = ranges.find(a_key); it != ranges.end()) {
+                return it->second;
+            }
+            return { a_min, a_max };
+        }
+
+        // the right-click popup on a slider
+        void RangeMenu(const std::string& a_key, const char* a_label, float a_defMin, float a_defMax, int a_flags)
+        {
+            static std::string editing;
+            static float       lo = 0.0f, hi = 1.0f;
+            static bool        mirror = false;
+
+            const std::string popupId = "range##" + a_key;
+            if (!BeginPopupContextItem(popupId.c_str(), 1)) {
+                return;
+            }
+            auto&      settings = Settings::Get();
+            const bool logarithmic = (a_flags & ImGuiSliderFlags_Logarithmic) != 0;
+            const bool canMirror = a_defMin < 0.0f;
+            if (editing != a_key) {
+                editing = a_key;
+                const auto r = GetRange(a_key, a_defMin, a_defMax);
+                lo = r.first;
+                hi = r.second;
+                mirror = canMirror && std::abs(lo + hi) < 1e-4f;
+            }
+
+            TextColored(kYellow, "Slider range: %s", a_label);
+            TextDisabled("Default: %.3g to %.3g", a_defMin, a_defMax);
+            if (canMirror) {
+                Checkbox("Same both ways (min = -max)", &mirror);
+            }
+            SetNextItemWidth(GetFontSize() * 8.0f);
+            BeginDisabled(mirror);
+            InputFloat("Min", &lo, 0.0f, 0.0f, "%.3f", 0);
+            EndDisabled();
+            SetNextItemWidth(GetFontSize() * 8.0f);
+            InputFloat("Max", &hi, 0.0f, 0.0f, "%.3f", 0);
+            if (mirror) {
+                lo = -std::abs(hi);
+                hi = std::abs(hi);
+            }
+
+            bool valid = hi > lo;
+            if (logarithmic && lo <= 0.0f) {
+                valid = false;
+                TextColored(kRed, "%s", "This slider multiplies: Min must be above 0 (e.g. 0.01).");
+            } else if (!valid) {
+                TextColored(kRed, "%s", "Max must be bigger than Min.");
+            }
+
+            BeginDisabled(!valid);
+            if (Button("Use")) {
+                settings.ranges[a_key] = { lo, hi };
+                settings.Save();
+                editing.clear();
+                CloseCurrentPopup();
+            }
+            EndDisabled();
+            SameLine();
+            if (Button("Default")) {
+                settings.ranges.erase(a_key);
+                settings.Save();
+                editing.clear();
+                CloseCurrentPopup();
+            }
+            SameLine();
+            if (Button("Cancel")) {
+                editing.clear();
+                CloseCurrentPopup();
+            }
+            EndPopup();
+        }
+
         void SliderRow(const char* a_id, const Help& a_help, float* a_value, float a_min, float a_max, const char* a_format, int a_flags)
         {
+            const auto key = RangeKey(a_id);
+            const auto [lo, hi] = GetRange(key, a_min, a_max);
             Label(a_help.label, 8.0f);
-            SliderFloat(a_id, a_value, a_min, a_max, a_format, a_flags);
+            SliderFloat(a_id, a_value, lo, hi, a_format, a_flags);
             if (IsItemDeactivatedAfterEdit()) {
                 g_changed = true;
             }
+            RangeMenu(key, a_help.label, a_min, a_max, a_flags);
             HelpMarker(a_help.label, a_help.text);
         }
 
         // label | X Y Z sliders | (?)
         void AxisRow(const char* a_id, const char* a_label, const char* a_help, Axis3& a_value, float a_min, float a_max, const char* a_format, int a_flags)
         {
+            const auto key = RangeKey(a_id);
+            const auto [lo, hi] = GetRange(key, a_min, a_max);
             Label(a_label, 12.0f);
             float v[3] = { a_value.x, a_value.y, a_value.z };
-            if (SliderFloat3(a_id, v, a_min, a_max, a_format, a_flags)) {
+            if (SliderFloat3(a_id, v, lo, hi, a_format, a_flags)) {
                 a_value = Axis3{ v[0], v[1], v[2] };
             }
             if (IsItemDeactivatedAfterEdit()) {
                 g_changed = true;
             }
+            RangeMenu(key, a_label, a_min, a_max, a_flags);
             HelpMarker(a_label, a_help);
         }
 
         void OneRow(const char* a_id, const char* a_label, const char* a_help, float& a_value, float a_min, float a_max, const char* a_format, int a_flags)
         {
+            const auto key = RangeKey(a_id);
+            const auto [lo, hi] = GetRange(key, a_min, a_max);
             Label(a_label, 12.0f);
-            SliderFloat(a_id, &a_value, a_min, a_max, a_format, a_flags);
+            SliderFloat(a_id, &a_value, lo, hi, a_format, a_flags);
             if (IsItemDeactivatedAfterEdit()) {
                 g_changed = true;
             }
+            RangeMenu(key, a_label, a_min, a_max, a_flags);
             HelpMarker(a_label, a_help);
         }
 
@@ -320,10 +480,7 @@ namespace UI
 
             auto is = [&](Part p) { return a_part == p; };
             auto col = [&](Part p) { return is(p) ? kHighlight : kBodyBase; };
-
-            const ImU32 buttCol = is(Part::Butt) ? kHighlight : kBodyBack;  // behind the hips in this front view
-            circle(c - 17, 172, 15, buttCol);
-            circle(c + 17, 172, 15, buttCol);
+            const bool back = is(Part::Butt);  // the butt is drawn from behind so it isn't hidden
 
             circle(c, 30, 16, kBodyBase);                         // head
             rect(c - 6, 44, c + 6, 56, kBodyBase, 2);             // neck
@@ -334,12 +491,20 @@ namespace UI
             rect(c - 30, 180, c - 6, 290, col(Part::Legs), 8);    // legs
             rect(c + 6, 180, c + 30, 290, col(Part::Legs), 8);
 
-            circle(c - 14, 84, 13, col(Part::Breasts));           // breasts
-            circle(c + 14, 84, 13, col(Part::Breasts));
-            ellipse(c, 124, 17, 14, col(Part::Belly));            // belly
-            circle(c, 183, 5, col(Part::Genitals));               // genitals
+            if (back) {
+                Draw::AddLine(list, pos(c, 60), pos(c, 150), kBodyBack, 2.0f);   // spine
+                circle(c - 15, 168, 17, kHighlight);                              // butt, in front in this view
+                circle(c + 15, 168, 17, kHighlight);
+                Draw::AddLine(list, pos(c, 156), pos(c, 184), kBodyBase, 2.0f);  // the cleft between
+            } else {
+                circle(c - 14, 84, 13, col(Part::Breasts));       // breasts
+                circle(c + 14, 84, 13, col(Part::Breasts));
+                ellipse(c, 124, 17, 14, col(Part::Belly));        // belly
+                circle(c, 183, 5, col(Part::Genitals));           // genitals
+            }
 
-            const char* caption = is(Part::Butt) ? "Butt (back side)" : (is(Part::Other) ? "Other bones" : PartName(a_part));
+            Draw::AddText(list, pos(8, 6), kLabel, back ? "BACK" : "FRONT", nullptr);
+            const char* caption = back ? "Butt (seen from behind)" : (is(Part::Other) ? "Other bones" : PartName(a_part));
             Draw::AddText(list, pos(8, h - 20), kLabel, caption, nullptr);
 
             Dummy(ImVec2{ w, h });
@@ -365,8 +530,21 @@ namespace UI
             auto& a = t.adv;
             const char* mulFmt = "x%.2f";
 
-            TextWrapped("%s", "Every SMP setting, one direction at a time. For 3BA bones: X = sideways, Y = forward/back, Z = up/down. "
-                              "x1 (or 0 for offsets) = exactly as the file has it. Hover (?) for what each one does.");
+            TextWrapped("%s", "Every SMP setting, one direction at a time. The three numbers in a row are X, Y and Z. "
+                              "x1 (or 0 for offsets) = exactly as the file has it. Hover (?) for what each number does.");
+            TextColored(ImVec4{ 1.0f, 0.35f, 0.35f, 1.0f }, "%s", "X = red arrow");
+            SameLine();
+            TextColored(ImVec4{ 0.4f, 0.9f, 0.4f, 1.0f }, "%s", "Y = green arrow");
+            SameLine();
+            TextColored(ImVec4{ 0.45f, 0.65f, 1.0f, 1.0f }, "%s", "Z = blue arrow");
+            SameLine();
+            TextDisabled("%s", "(drawn on your character)");
+            HelpMarker("The arrows", "With 'Show on my body' on (Settings tab), each physics bone of this part gets a dot on your real "
+                                     "character, and while Advanced is open, three arrows: red = X, green = Y, blue = Z. They show the "
+                                     "exact directions these numbers use on YOUR body.\n\n"
+                                     "On 3BA they usually point: X sideways, Y forward, Z up. Other bodies can differ - trust the arrows.\n\n"
+                                     "Moving numbers (room, stiffness, offset...) work ALONG an arrow. Turning numbers (tilt...) work AROUND "
+                                     "an arrow, like a wheel spinning on it as its axle.");
 
             SeparatorText("Movement room");
             AxisRow("##lower", "Room - (down/back/left)", kRoomMinusHelp, a.lowerLimit, 0.05f, 6.0f, mulFmt, kLog);
@@ -422,6 +600,7 @@ namespace UI
         void PartTab(Part a_part, const PhysicsXml::PartInfo& a_info, const Tuner::Snapshot& a_snap)
         {
             auto& t = g_working.parts[static_cast<int>(a_part)];
+            g_overlayPart = static_cast<int>(a_part);
 
             ImVec2 avail{};
             GetContentRegionAvail(&avail);
@@ -458,7 +637,8 @@ namespace UI
                 BeginDisabled(!t.customGravity);
                 std::string gravityFormat = t.customGravity ? "%.2f" : std::format("file: {:.2f}", a_info.fileGravity);
                 float shown = t.customGravity ? t.gravity : a_info.fileGravity;
-                if (SliderFloat("##gravity", &shown, 0.0f, 5.0f, gravityFormat.c_str(), ImGuiSliderFlags_AlwaysClamp)) {
+                const auto [gLo, gHi] = GetRange("gravity", 0.0f, 5.0f);
+                if (SliderFloat("##gravity", &shown, gLo, gHi, gravityFormat.c_str(), ImGuiSliderFlags_AlwaysClamp)) {
                     if (t.customGravity) {
                         t.gravity = shown;
                     }
@@ -467,6 +647,7 @@ namespace UI
                     g_changed = true;
                 }
                 EndDisabled();
+                RangeMenu("gravity", kGravityHelp.label, 0.0f, 5.0f, ImGuiSliderFlags_AlwaysClamp);
                 HelpMarker(kGravityHelp.label, kGravityHelp.text);
 
                 SliderRow("##hang", kHangHelp, &t.hang, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -491,6 +672,7 @@ namespace UI
 
                 Spacing();
                 if (CollapsingHeader("Advanced - every SMP setting", 0)) {
+                    g_overlayAxes = true;
                     AdvancedSection(t);
                 }
             }
@@ -506,10 +688,19 @@ namespace UI
         void CollisionTab(const PhysicsXml::File& a_file)
         {
             TextWrapped("%s",
-                "Collision shapes keep parts from passing through each other.\n"
-                "Padding: pushes things apart sooner. Ignores: a shape doesn't collide with the ticked tags. "
-                "Untick one to make them collide (for example the body with the breasts) - this stops sinking in, "
-                "but can cause shaking. Change one thing at a time.");
+                "HOW COLLISION WORKS IN SMP\n"
+                "Every physics part (breasts, butt, belly, the body itself, hair, clothes...) has an invisible collision skin "
+                "with a name tag, like 'Lbreast' or 'body'. When two skins touch, SMP pushes them apart, so they rest on each "
+                "other instead of passing through.\n\n"
+                "Each block below is one collision skin from your physics file.\n"
+                "- Padding: how far from it things are stopped.\n"
+                "- Sink-in allowed: how deep things may go in before they are pushed out.\n"
+                "- Passes through: TICKED tags are ignored - this skin and that part go through each other. UNTICK a tag to make "
+                "them touch and push each other.");
+            TextColored(kYellow, "%s",
+                "Why are some ticked? The file author made those parts pass through on purpose, usually because they touch all the "
+                "time (the breasts lie on the body) and colliding there can shake. Untick one at a time and check.");
+            TextDisabled("%s", "Example: on the body shape, untick Lbreast and Rbreast -> the breasts rest on the chest and arms instead of sinking in.");
             Spacing();
 
             for (const auto& shape : a_file.shapes) {
@@ -543,15 +734,28 @@ namespace UI
 
                     if (!shape.noCollideTags.empty()) {
                         AlignTextToFramePadding();
-                        Text("%s", "Ignores collisions with:");
-                        HelpMarker("Ignores collisions with", "WHAT IT IS\nTicked = this shape passes through those parts as if they weren't there.\n"
+                        Text("%s", "Passes through (ticked) / touches (unticked):");
+                        HelpMarker("Passes through", "WHAT IT IS\nTicked = this shape passes through those parts as if they weren't there.\n"
                                                               "Unticked = they collide and push each other.\n\n"
                                                               "EXAMPLE: untick 'Lbreast' and 'Rbreast' on the body shape so the breasts rest ON the body "
                                                               "instead of sinking into it. If it starts to shake, raise Sink-in allowed or tick it again.");
+                        // lay the checkboxes out like words in a paragraph: next line when the row is full
+                        ImVec2 avail{};
+                        GetContentRegionAvail(&avail);
+                        const float spacing = GetFontSize() * 0.8f;
+                        float       used = 0.0f;
                         for (const auto& tag : shape.noCollideTags) {
                             const bool allowed = std::ranges::find(tune.allowTags, tag) != tune.allowTags.end();
                             bool       ignored = !allowed;
-                            SameLine();
+                            ImVec2     textSize{};
+                            CalcTextSize(&textSize, tag.c_str(), nullptr, false, -1.0f);
+                            const float width = GetFrameHeight() + GetFontSize() * 0.4f + textSize.x;
+                            if (used > 0.0f && used + spacing + width <= avail.x) {
+                                SameLine(0.0f, spacing);
+                                used += spacing + width;
+                            } else {
+                                used = width;
+                            }
                             if (Checkbox(tag.c_str(), &ignored)) {
                                 if (ignored) {
                                     std::erase(tune.allowTags, tag);
@@ -630,15 +834,23 @@ namespace UI
                         auto& tune = g_cbpc[Cbpc::Key(file->name, part, param.name)];
                         PushID(param.name.c_str());
                         Label(param.name.c_str(), 10.0f);
+                        const std::string key = (param.allZero ? "cbpc.set." : "cbpc.") + param.name;
                         if (param.allZero) {
                             std::string fmt = "set to %.3f (file 0)";
-                            SliderFloat("##v", &tune.add, -20.0f, 20.0f, fmt.c_str(), ImGuiSliderFlags_AlwaysClamp);
+                            const auto [lo, hi] = GetRange(key, -20.0f, 20.0f);
+                            SliderFloat("##v", &tune.add, lo, hi, fmt.c_str(), ImGuiSliderFlags_AlwaysClamp);
                         } else {
                             std::string fmt = std::format("x%.2f (file {:.3g})", param.sample);
-                            SliderFloat("##v", &tune.mul, 0.05f, 10.0f, fmt.c_str(), kLog);
+                            const auto [lo, hi] = GetRange(key, 0.05f, 10.0f);
+                            SliderFloat("##v", &tune.mul, lo, hi, fmt.c_str(), kLog);
                         }
                         if (IsItemDeactivatedAfterEdit()) {
                             g_cbpcChanged = true;
+                        }
+                        if (param.allZero) {
+                            RangeMenu(key, param.name.c_str(), -20.0f, 20.0f, ImGuiSliderFlags_AlwaysClamp);
+                        } else {
+                            RangeMenu(key, param.name.c_str(), 0.05f, 10.0f, kLog);
                         }
                         HelpMarker(param.name.c_str(), Cbpc::Describe(param.name));
                         PopID();
@@ -821,12 +1033,250 @@ namespace UI
             }
         }
 
+        // ---------------- drawing on your real character ----------------
+        void DrawOverlay()
+        {
+            const auto& settings = Settings::Get();
+            if (!settings.showOnBody || !g_overlayFile || g_overlayPart < 0) {
+                Overlay::Want(nullptr, -1, false);
+                return;
+            }
+            Overlay::Want(g_overlayFile, g_overlayPart, g_overlayAxes);
+            auto* io = GetIO();
+            auto* list = GetForegroundDrawList();
+            if (!io || !list) {
+                return;
+            }
+            const float W = io->DisplaySize.x;
+            const float H = io->DisplaySize.y;
+            const ImU32 axisColor[3] = { IM_COL32(255, 80, 80, 255), IM_COL32(90, 230, 90, 255), IM_COL32(110, 160, 255, 255) };
+            const char* axisName[3] = { "X", "Y", "Z" };
+            for (const auto& m : Overlay::Markers()) {
+                const ImVec2 p{ m.x * W, m.y * H };
+                if (m.hasAxes) {
+                    for (int i = 0; i < 3; ++i) {
+                        if (!m.axisVisible[i]) {
+                            continue;
+                        }
+                        const ImVec2 e{ m.axis[i][0] * W, m.axis[i][1] * H };
+                        Draw::AddLine(list, p, e, axisColor[i], 2.5f);
+                        Draw::AddText(list, ImVec2{ e.x + 3, e.y - 7 }, axisColor[i], axisName[i], nullptr);
+                    }
+                }
+                Draw::AddCircleFilled(list, p, 6.0f, kHighlight, 16);
+                Draw::AddCircle(list, p, 9.0f, IM_COL32(0, 0, 0, 200), 16, 2.0f);
+                if (!m.hasAxes) {
+                    Draw::AddText(list, ImVec2{ p.x + 11, p.y - 7 }, kLabel, m.name.c_str(), nullptr);
+                }
+            }
+        }
+
+        // ---------------- presets ----------------
+        void LoadPresetNow(const std::string& a_name, const Tuner::Snapshot& a_snap, std::string& a_message)
+        {
+            Settings loaded;
+            if (!loaded.LoadFrom(Settings::PresetPath(a_name))) {
+                a_message = "Couldn't read preset " + a_name;
+                return;
+            }
+            auto&      settings = Settings::Get();
+            const bool npcsWere = settings.npcsOn;
+            settings = loaded;
+            settings.Save();
+
+            g_working = settings.saved;
+            g_cbpc = settings.cbpc;
+            g_comparing = false;
+            Tuner::SetNormalSize(settings.sizeNormal);
+            Tuner::SetSaved(settings.saved);
+            Tuner::SetMode(settings.mode, settings.saved);
+
+            // CBPC: write files that the preset changes, and put back files it doesn't
+            for (const auto& file : a_snap.cbpcFiles) {
+                const auto prefix = file->name + "|";
+                const bool used = std::ranges::any_of(g_cbpc, [&](const auto& e) { return e.first.starts_with(prefix); });
+                if (used || Cbpc::HasBackup(*file)) {
+                    Tuner::ApplyCbpc(file, g_cbpc);
+                }
+            }
+
+            if (settings.npcsOn) {
+                Npcs::TurnOn(settings.saved, settings.npcMax);
+            } else if (npcsWere) {
+                Npcs::TurnOff();
+            }
+            a_message = "Loaded preset: " + a_name;
+        }
+
+        // ---------------- settings tab ----------------
+        void SettingsTab(const Tuner::Snapshot& a_snap)
+        {
+            auto& settings = Settings::Get();
+
+            static std::vector<std::string> presets;
+            static bool                     presetsDirty = true;
+            static char                     nameBuffer[64] = "";
+            static std::string              message;
+            static std::string              confirmDelete;
+
+            SeparatorText("Presets");
+            TextWrapped("%s", "A preset stores EVERYTHING: all sliders of every part, collision, real size, CBPC values, NPC settings, "
+                              "these settings and your slider ranges. Load it in any save or new game.");
+            TextDisabled("%s", "Your current values are also kept automatically between games (in BodyPhysicsTuner.ini).");
+
+            if (presetsDirty) {
+                presets = Settings::ListPresets();
+                presetsDirty = false;
+            }
+
+            Label("New preset", 8.0f);
+            SetNextItemWidth(GetFontSize() * 14.0f);
+            InputText("##presetName", nameBuffer, sizeof(nameBuffer), 0, nullptr, nullptr);
+            SameLine();
+            const auto cleanName = Settings::CleanPresetName(nameBuffer);
+            BeginDisabled(cleanName.empty());
+            if (Button("Save preset")) {
+                auto copy = settings;
+                copy.saved = g_working;  // save what you see, saved or not
+                copy.cbpc = g_cbpc;
+                const bool exists = std::ranges::find(presets, cleanName) != presets.end();
+                message = copy.SavePreset(cleanName) ? (exists ? "Updated preset: " : "Saved preset: ") + cleanName : "Couldn't save the preset. See the log.";
+                presetsDirty = true;
+            }
+            EndDisabled();
+            HelpMarker("Save preset", "Saves the values you see right now under this name, in Data\\SKSE\\Plugins\\BodyPhysicsTuner\\Presets. "
+                                      "Same name = overwrite. Letters, numbers, spaces, - and _ only.");
+
+            if (presets.empty()) {
+                TextDisabled("%s", "No presets yet.");
+            } else if (BeginTable("##presets", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+                for (const auto& name : presets) {
+                    PushID(name.c_str());
+                    TableNextRow();
+                    TableNextColumn();
+                    AlignTextToFramePadding();
+                    Text("%s", name.c_str());
+                    TableNextColumn();
+                    if (SmallButton("Load")) {
+                        LoadPresetNow(name, a_snap, message);
+                        std::snprintf(nameBuffer, sizeof(nameBuffer), "%s", name.c_str());
+                        confirmDelete.clear();
+                    }
+                    SetItemTooltip("%s", "Replaces all your current values with this preset and puts it on right away.");
+                    SameLine();
+                    if (confirmDelete == name) {
+                        if (SmallButton("Really delete?")) {
+                            Settings::DeletePreset(name);
+                            message = "Deleted preset: " + name;
+                            confirmDelete.clear();
+                            presetsDirty = true;
+                        }
+                    } else if (SmallButton("Delete")) {
+                        confirmDelete = name;
+                    }
+                    PopID();
+                }
+                EndTable();
+            }
+            if (!message.empty()) {
+                TextColored(kGreen, "%s", message.c_str());
+            }
+
+            SeparatorText("While this menu is open");
+            if (Checkbox("Keep the game running (see changes live)", &settings.keepGameRunning)) {
+                settings.Save();
+            }
+            HelpMarker("Keep the game running",
+                "WHAT IT IS\nSKSE Menu Framework freezes game time while its menu is open. Frozen time = frozen physics, so you "
+                "can't see your changes until you close the menu.\n\n"
+                "ON: time keeps running while this page is open, so you see every change move right away.\n"
+                "OFF: frozen like other menus; close the menu to see the result.\n\n"
+                "NOTE: the world really keeps going - don't tune in the middle of a fight.");
+            if (Checkbox("Show on my body", &settings.showOnBody)) {
+                settings.Save();
+            }
+            HelpMarker("Show on my body",
+                "WHAT IT IS\nMarks the physics bones of the part you're editing right on your real character (orange dots). "
+                "With Advanced open it also draws the X (red), Y (green) and Z (blue) arrows the numbers use.\n\n"
+                "Use third person and move the menu window aside to see your character. Turn it off if it's in the way.");
+
+            SeparatorText("RaceMenu");
+            int raceMode = settings.raceMenuKeep ? 1 : 0;
+            bool raceChanged = RadioButton("Pause my tuning in RaceMenu (safest)", &raceMode, 0);
+            raceChanged |= RadioButton("Keep my tuning on in RaceMenu", &raceMode, 1);
+            if (raceChanged) {
+                settings.raceMenuKeep = raceMode == 1;
+                settings.Save();
+            }
+            HelpMarker("RaceMenu",
+                "WHAT IT IS\nRaceMenu rebuilds your character every time you move a slider there, and that puts back the original physics file.\n\n"
+                "PAUSE: the tuner stays out of RaceMenu and puts your tuning back after you close it (after the delay below).\n"
+                "KEEP ON: the tuner checks every second while RaceMenu is open; when RaceMenu has reset the physics, it waits the "
+                "delay below (so RaceMenu and other mods can finish) and then puts your tuning back.\n\n"
+                "If RaceMenu ever crashes with KEEP ON, switch back to PAUSE or raise the delay.");
+            Label("Delay", 8.0f);
+            if (SliderFloat("##raceDelay", &settings.raceMenuDelay, 0.5f, 10.0f, "%.1f seconds", ImGuiSliderFlags_AlwaysClamp)) {
+            }
+            if (IsItemDeactivatedAfterEdit()) {
+                settings.Save();
+            }
+            HelpMarker("Delay",
+                "WHAT IT IS\nHow long the tuner waits after RaceMenu opens, closes or rebuilds your character before it puts your tuning "
+                "back on.\n\nLONGER: safer with many mods (more time for them to finish).\nSHORTER: your tuning comes back sooner.\n\n"
+                "EXAMPLE: 2 s is fine for most setups; try 4-5 s with a big load order.");
+
+            SeparatorText("Slider ranges");
+            TextWrapped("%s", "Right-click any slider to set your own Min and Max (for offsets you can make it the same both ways). "
+                              "Ctrl+click a slider to type an exact number.");
+            if (settings.ranges.empty()) {
+                TextDisabled("%s", "No custom ranges.");
+            } else {
+                std::string removeKey;
+                for (const auto& [key, range] : settings.ranges) {
+                    PushID(key.c_str());
+                    Text("%s: %.3g to %.3g", key.c_str(), range.first, range.second);
+                    SameLine();
+                    if (SmallButton("Default")) {
+                        removeKey = key;
+                    }
+                    PopID();
+                }
+                if (!removeKey.empty()) {
+                    settings.ranges.erase(removeKey);
+                    settings.Save();
+                }
+                if (SmallButton("Reset all ranges")) {
+                    settings.ranges.clear();
+                    settings.Save();
+                }
+            }
+        }
+
+        double SecondsNow()
+        {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
         // ---------------- the page ----------------
         void __stdcall Render()
         {
             auto& settings = Settings::Get();
             const auto snap = Tuner::GetSnapshot();
             g_changed = false;
+            g_overlayFile = snap.file;
+            g_overlayPart = -1;
+            g_overlayAxes = false;
+            struct DrawAtEnd
+            {
+                ~DrawAtEnd() { DrawOverlay(); }
+            } drawAtEnd;
+
+            // the menu framework freezes time while it's open; frozen time = frozen physics
+            if (settings.keepGameRunning) {
+                if (auto* main = RE::Main::GetSingleton()) {
+                    main->GetRuntimeData().freezeTime = false;
+                }
+            }
 
             // the core may set "normal size" (first measurement / button): keep it in the INI
             if (snap.normal != settings.sizeNormal && std::ranges::any_of(snap.normal, [](double v) { return v > 0.0; })) {
@@ -849,9 +1299,25 @@ namespace UI
                 SameLine();
                 TextWrapped("%s", snap.status.c_str());
             }
-            if (snap.tuningActive) {
-                TextDisabled("Last change: %d values different from the original file", snap.lastChangedValues);
+            if (snap.tuningActive && snap.lastApplySeconds > 0.0) {
+                const int ago = static_cast<int>(SecondsNow() - snap.lastApplySeconds);
+                const auto when = ago < 2 ? std::string("just now") : (ago < 120 ? std::format("{} s ago", ago) : std::format("{} min ago", ago / 60));
+                TextColored(ago < 3 ? kGreen : kGrey, "Applied %s: %d values differ from the original file", when.c_str(), snap.lastChangedValues);
                 SetItemTooltip("Your character now uses: %s", snap.activeFile.c_str());
+                if (!snap.lastChanges.empty() && TreeNode("What changed")) {
+                    BeginChild("##changes", ImVec2{ 0, GetFontSize() * 9.0f }, ImGuiChildFlags_Border, 0);
+                    for (const auto& line : snap.lastChanges) {
+                        TextUnformatted(line.c_str());
+                    }
+                    if (static_cast<int>(snap.lastChanges.size()) < snap.lastChangedValues) {
+                        TextDisabled("...and %d more", snap.lastChangedValues - static_cast<int>(snap.lastChanges.size()));
+                    }
+                    EndChild();
+                    TreePop();
+                }
+            }
+            if (!settings.keepGameRunning) {
+                TextColored(kYellow, "%s", "Game time is frozen while this menu is open, so physics won't move until you close it. (Settings tab)");
             }
 
             AlignTextToFramePadding();
@@ -891,7 +1357,7 @@ namespace UI
             Separator();
 
             if (snap.paused) {
-                TextColored(kYellow, "%s", "Paused while RaceMenu is open. Your tuning comes back when you close it.");
+                TextColored(kYellow, "%s", "Paused while RaceMenu is open. Your tuning comes back after you close it. (Settings tab: you can keep it on in RaceMenu.)");
                 return;
             }
             if (!snap.file) {
@@ -929,6 +1395,10 @@ namespace UI
                     CbpcTab(snap);
                     EndTabItem();
                 }
+                if (BeginTabItem("Settings", nullptr, 0)) {
+                    SettingsTab(snap);
+                    EndTabItem();
+                }
                 EndTabBar();
             }
 
@@ -943,8 +1413,11 @@ namespace UI
                 settings.Save();
             }
             HelpMarker("Live preview",
-                "On: every change shows on your character about a second after you let go of a slider.\n"
-                "Off: SMP changes wait until you press Apply.");
+                "WHEN DOES IT UPDATE?\n"
+                "On: the moment you LET GO of a slider (or finish typing a number), the tuner writes a new physics file and FSMP "
+                "reloads it - about half a second to a second. Dragging alone doesn't apply anything yet.\n"
+                "Off: nothing changes until you press Apply.\n\n"
+                "The line at the top ('Applied just now...') turns green each time it really happened. Open 'What changed' to see every value.");
 
             const bool unsaved = g_working != settings.saved;
             if (!settings.livePreview) {
@@ -984,7 +1457,7 @@ namespace UI
             if (unsaved) {
                 TextColored(kYellow, "%s", "Unsaved changes");
             }
-            TextDisabled("%s", "Only your character is changed. RaceMenu is safe: tuning pauses and comes back after.");
+            TextDisabled("%s", "Only your character is changed (and NPCs, if you turn that on). Right-click a slider for your own range.");
 
             if (g_changed && settings.livePreview) {
                 g_comparing = false;

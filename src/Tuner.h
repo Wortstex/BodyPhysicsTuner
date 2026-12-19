@@ -27,6 +27,9 @@ namespace Tuner
         bool                                     paused = false;
         bool                                     tuningActive = false;
         int                                      lastChangedValues = 0;  // proof that the last apply changed something
+        std::vector<std::string>                 lastChanges;            // readable list of those values
+        double                                   lastApplySeconds = 0.0; // steady clock time of the last successful apply (0 = never)
+        bool                                     raceMenuOpen = false;
         std::string                              activeFile;              // the generated file your character uses
 
         std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
@@ -54,6 +57,7 @@ namespace Tuner
     void            UseCurrentSizeAsNormal();     // your shape right now becomes x1
     void            MeasureAgain();               // re-measure and re-apply
     BodySize::Sizes NormalSize();
+    void            SetNormalSize(const BodySize::Sizes& a_normal);  // e.g. from a preset
 
     // CBPC (writes CBPC's own config file, then "cbpc reload")
     void ApplyCbpc(std::shared_ptr<const Cbpc::File> a_file, const CbpcTunes& a_tunes);

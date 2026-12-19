@@ -93,20 +93,35 @@ namespace PhysicsXml
 
         float Lerp(float a, float b, float t) { return a + (b - a) * t; }
 
+        // A readable list of what changed, shown in the menu as proof ("L Breast01  mass  2 -> 6").
+        thread_local std::vector<std::string>* t_log = nullptr;
+        thread_local std::string               t_owner;
+        constexpr std::size_t                  kMaxLog = 400;
+
+        void Log(const std::string& a_what, float a_old, float a_new)
+        {
+            if (t_log && t_log->size() < kMaxLog) {
+                t_log->push_back(std::format("{}  {}  {} -> {}", t_owner, a_what, FormatFloat(a_old), FormatFloat(a_new)));
+            }
+        }
+
         // Sets a number and counts it if it really changed.
         void SetNumber(pugi::xml_text a_text, float a_old, float a_new, int& a_changed)
         {
             if (std::abs(a_new - a_old) > 1e-6f * std::max(1.0f, std::abs(a_old))) {
                 a_text.set(FormatFloat(a_new).c_str());
                 ++a_changed;
+                const auto element = a_text.data().parent();
+                Log(element ? element.name() : "value", a_old, a_new);
             }
         }
 
-        void SetAttr(pugi::xml_attribute a_attr, float a_old, float a_new, int& a_changed)
+        void SetAttr(pugi::xml_attribute a_attr, float a_old, float a_new, int& a_changed, pugi::xml_node a_owner = {})
         {
             if (std::abs(a_new - a_old) > 1e-6f * std::max(1.0f, std::abs(a_old))) {
                 a_attr.set_value(FormatFloat(a_new).c_str());
                 ++a_changed;
+                Log(a_owner ? std::format("{}.{}", a_owner.name(), a_attr.name()) : std::string(a_attr.name()), a_old, a_new);
             }
         }
 
@@ -140,7 +155,7 @@ namespace PhysicsXml
                 return;
             }
             if (auto value = ParseFloat(attr.as_string())) {
-                SetAttr(attr, *value, std::clamp(*value * a_factor, a_min, a_max), a_changed);
+                SetAttr(attr, *value, std::clamp(*value * a_factor, a_min, a_max), a_changed, node);
             }
         }
 
@@ -171,7 +186,7 @@ namespace PhysicsXml
                     attr.set_value("0");
                 }
                 const float old = ParseFloat(attr.as_string()).value_or(0.0f);
-                SetAttr(attr, old, old + a_delta[i], a_changed);
+                SetAttr(attr, old, old + a_delta[i], a_changed, a_node);
             }
         }
 
@@ -292,6 +307,9 @@ namespace PhysicsXml
                 }
             }
             for (auto node : remove) {
+                if (t_log && t_log->size() < kMaxLog) {
+                    t_log->push_back(std::format("{}  now collides with  {}", t_owner, Trim(node.text().as_string())));
+                }
                 a_shape.remove_child(node);
                 ++a_changed;
             }
@@ -448,6 +466,11 @@ namespace PhysicsXml
 
         Result result;
         int&   changed = result.changedValues;
+        t_log = &result.changes;
+        struct ResetLog
+        {
+            ~ResetLog() { t_log = nullptr; }
+        } resetLog;
 
         pugi::xml_document out;
         auto decl = out.append_child(pugi::node_declaration);
@@ -469,6 +492,7 @@ namespace PhysicsXml
                 element.append_copy(node);
             }
             if (bone.dynamic) {
+                t_owner = bone.name;
                 ApplyBone(element, parts[static_cast<int>(bone.part)], changed);
             }
         }
@@ -480,6 +504,7 @@ namespace PhysicsXml
             for (const auto& [tag, node] : spring.props) {
                 element.append_copy(node);
             }
+            t_owner = std::format("spring {} -> {}", spring.bodyB, spring.bodyA);
             ApplySpring(element, parts[static_cast<int>(spring.part)], changed);
         }
 
@@ -488,6 +513,7 @@ namespace PhysicsXml
             if (IsShape(node.name())) {
                 auto it = a_tuning.shapes.find(node.attribute("name").as_string());
                 if (it != a_tuning.shapes.end()) {
+                    t_owner = std::format("shape {}", it->first);
                     ApplyShape(copy, it->second, changed);
                 }
             }

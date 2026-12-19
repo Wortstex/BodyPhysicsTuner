@@ -2,7 +2,6 @@
 
 namespace
 {
-    constexpr auto kIniPath = "Data/SKSE/Plugins/BodyPhysicsTuner.ini";
 
     std::string Lower(std::string_view a_text)
     {
@@ -122,12 +121,12 @@ Settings& Settings::Get()
     return instance;
 }
 
-void Settings::Load()
+bool Settings::LoadFrom(const std::filesystem::path& a_path)
 {
-    std::ifstream file(kIniPath);
+    std::ifstream file(a_path);
     if (!file) {
-        logger::info("No settings file yet, using defaults");
-        return;
+        logger::info("No settings file at {}, using defaults", a_path.string());
+        return false;
     }
 
     std::string section;
@@ -160,6 +159,26 @@ void Settings::Load()
                 saved.size.enabled = ToBool(value);
             } else if (key == "realsizeeffect") {
                 saved.size.effect = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            } else if (key == "keepgamerunning") {
+                keepGameRunning = ToBool(value);
+            } else if (key == "showonbody") {
+                showOnBody = ToBool(value);
+            } else if (key == "racemenukeep") {
+                raceMenuKeep = ToBool(value);
+            } else if (key == "racemenudelay") {
+                raceMenuDelay = std::clamp(ToFloat(value, 2.0f), 0.5f, 30.0f);
+            }
+            continue;
+        }
+
+        if (section == "ranges") {
+            const auto parts = SplitList(value, ',');
+            if (parts.size() == 2) {
+                const float lo = ToFloat(parts[0], 0.0f);
+                const float hi = ToFloat(parts[1], 1.0f);
+                if (hi > lo) {
+                    ranges[keyRaw] = { lo, hi };
+                }
             }
             continue;
         }
@@ -217,15 +236,20 @@ void Settings::Load()
             }
         }
     }
-    logger::info("Settings loaded (mode = {})", mode == Mode::Off ? "Off" : "Player");
+    logger::info("Settings loaded from {} (mode = {})", a_path.string(), mode == Mode::Off ? "Off" : "Player");
+    return true;
 }
 
-void Settings::Save() const
+bool Settings::SaveTo(const std::filesystem::path& a_path) const
 {
-    std::ofstream file(kIniPath, std::ios::trunc);
+    std::error_code ec;
+    if (a_path.has_parent_path()) {
+        std::filesystem::create_directories(a_path.parent_path(), ec);
+    }
+    std::ofstream file(a_path, std::ios::trunc);
     if (!file) {
-        logger::error("Could not write {}", kIniPath);
-        return;
+        logger::error("Could not write {}", a_path.string());
+        return false;
     }
 
     file << "; Body Physics Tuner - written by the in-game menu. You don't need to edit this.\n\n";
@@ -234,6 +258,17 @@ void Settings::Save() const
     file << "LivePreview = " << (livePreview ? 1 : 0) << "\n";
     file << "RealSize = " << (saved.size.enabled ? 1 : 0) << "\n";
     file << std::format("RealSizeEffect = {:.3f}\n", saved.size.effect);
+    file << "KeepGameRunning = " << (keepGameRunning ? 1 : 0) << "\n";
+    file << "ShowOnBody = " << (showOnBody ? 1 : 0) << "\n";
+    file << "RaceMenuKeep = " << (raceMenuKeep ? 1 : 0) << "\n";
+    file << std::format("RaceMenuDelay = {:.2f}\n", raceMenuDelay);
+
+    if (!ranges.empty()) {
+        file << "\n[Ranges]\n";
+        for (const auto& [id, range] : ranges) {
+            file << std::format("{} = {:.4f},{:.4f}\n", id, range.first, range.second);
+        }
+    }
 
     file << "\n[NPCs]\n";
     file << "On = " << (npcsOn ? 1 : 0) << "\n";
@@ -289,5 +324,61 @@ void Settings::Save() const
             }
         }
     }
-    logger::info("Settings saved");
+    logger::info("Settings saved to {}", a_path.string());
+    return true;
+}
+
+namespace
+{
+    const std::filesystem::path kPresetDir = "Data/SKSE/Plugins/BodyPhysicsTuner/Presets";
+}
+
+std::string Settings::CleanPresetName(const std::string& a_name)
+{
+    std::string out;
+    for (unsigned char c : a_name) {
+        if (std::isalnum(c) || c == ' ' || c == '-' || c == '_' || c == '.') {
+            out += static_cast<char>(c);
+        }
+    }
+    out = Trim(out);
+    while (!out.empty() && out.back() == '.') {
+        out.pop_back();
+    }
+    return out.substr(0, 60);
+}
+
+std::filesystem::path Settings::PresetPath(const std::string& a_name)
+{
+    return kPresetDir / (CleanPresetName(a_name) + ".ini");
+}
+
+std::vector<std::string> Settings::ListPresets()
+{
+    std::vector<std::string> names;
+    std::error_code          ec;
+    if (!std::filesystem::exists(kPresetDir, ec)) {
+        return names;
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(kPresetDir, ec)) {
+        if (entry.is_regular_file() && Lower(entry.path().extension().string()) == ".ini") {
+            names.push_back(entry.path().stem().string());
+        }
+    }
+    std::ranges::sort(names);
+    return names;
+}
+
+bool Settings::SavePreset(const std::string& a_name) const
+{
+    if (CleanPresetName(a_name).empty()) {
+        return false;
+    }
+    return SaveTo(PresetPath(a_name));
+}
+
+bool Settings::DeletePreset(const std::string& a_name)
+{
+    std::error_code ec;
+    return std::filesystem::remove(PresetPath(a_name), ec);
 }
