@@ -91,92 +91,209 @@ namespace PhysicsXml
 
         // ---- editing helpers on the generated document ----
 
-        void ScaleText(pugi::xml_node a_parent, const char* a_tag, float a_factor, float a_min, float a_max)
+        float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+        // Sets a number and counts it if it really changed.
+        void SetNumber(pugi::xml_text a_text, float a_old, float a_new, int& a_changed)
         {
+            if (std::abs(a_new - a_old) > 1e-6f * std::max(1.0f, std::abs(a_old))) {
+                a_text.set(FormatFloat(a_new).c_str());
+                ++a_changed;
+            }
+        }
+
+        void SetAttr(pugi::xml_attribute a_attr, float a_old, float a_new, int& a_changed)
+        {
+            if (std::abs(a_new - a_old) > 1e-6f * std::max(1.0f, std::abs(a_old))) {
+                a_attr.set_value(FormatFloat(a_new).c_str());
+                ++a_changed;
+            }
+        }
+
+        void ScaleText(pugi::xml_node a_parent, const char* a_tag, float a_factor, float a_min, float a_max, int& a_changed)
+        {
+            if (a_factor == 1.0f) {
+                return;
+            }
             auto node = a_parent.child(a_tag);
             if (!node) {
                 return;
             }
             if (auto value = ParseFloat(node.text().as_string())) {
-                node.text().set(FormatFloat(std::clamp(*value * a_factor, a_min, a_max)).c_str());
+                SetNumber(node.text(), *value, std::clamp(*value * a_factor, a_min, a_max), a_changed);
             }
         }
 
-        void ScaleXYZ(pugi::xml_node a_parent, const char* a_tag, float a_factor, float a_min, float a_max)
+        constexpr const char* kAxes[3] = { "x", "y", "z" };
+
+        void ScaleAxis(pugi::xml_node a_parent, const char* a_tag, int a_axis, float a_factor, float a_min, float a_max, int& a_changed)
         {
+            if (a_factor == 1.0f) {
+                return;
+            }
             auto node = a_parent.child(a_tag);
             if (!node) {
                 return;
             }
-            for (const char* axis : { "x", "y", "z" }) {
-                auto attr = node.attribute(axis);
-                if (!attr) {
-                    continue;
-                }
-                if (auto value = ParseFloat(attr.as_string())) {
-                    attr.set_value(FormatFloat(std::clamp(*value * a_factor, a_min, a_max)).c_str());
-                }
+            auto attr = node.attribute(kAxes[a_axis]);
+            if (!attr) {
+                return;
+            }
+            if (auto value = ParseFloat(attr.as_string())) {
+                SetAttr(attr, *value, std::clamp(*value * a_factor, a_min, a_max), a_changed);
             }
         }
 
-        // Bone damping is a 0..1 "share of motion removed". Calm > 1 removes more, < 1 removes less.
-        void CalmDamping(pugi::xml_node a_parent, const char* a_tag, float a_calm)
+        void ScaleXYZ(pugi::xml_node a_parent, const char* a_tag, const Axis3& a_factor, float a_min, float a_max, int& a_changed)
         {
+            for (int i = 0; i < 3; ++i) {
+                ScaleAxis(a_parent, a_tag, i, a_factor[i], a_min, a_max, a_changed);
+            }
+        }
+
+        Axis3 Uniform(float a_value) { return Axis3{ a_value, a_value, a_value }; }
+
+        Axis3 Mul(const Axis3& a, const Axis3& b) { return Axis3{ a.x * b.x, a.y * b.y, a.z * b.z }; }
+
+        // Adds an offset to x/y/z of an element, creating it (with zeros) if the file doesn't have it.
+        void AddXYZ(pugi::xml_node a_node, const Axis3& a_delta, int& a_changed)
+        {
+            if (a_delta == kZero3 || !a_node) {
+                return;
+            }
+            for (int i = 0; i < 3; ++i) {
+                if (a_delta[i] == 0.0f) {
+                    continue;
+                }
+                auto attr = a_node.attribute(kAxes[i]);
+                if (!attr) {
+                    attr = a_node.append_attribute(kAxes[i]);
+                    attr.set_value("0");
+                }
+                const float old = ParseFloat(attr.as_string()).value_or(0.0f);
+                SetAttr(attr, old, old + a_delta[i], a_changed);
+            }
+        }
+
+        pugi::xml_node ChildOrCreate(pugi::xml_node a_parent, const char* a_tag)
+        {
+            auto node = a_parent.child(a_tag);
+            if (!node) {
+                node = a_parent.append_child(a_tag);
+            }
+            return node;
+        }
+
+        // Bone damping is a 0..1 "share of motion removed". Calm > 1 removes more, < 1 removes less.
+        void CalmDamping(pugi::xml_node a_parent, const char* a_tag, float a_calm, int& a_changed)
+        {
+            if (a_calm == 1.0f) {
+                return;
+            }
             auto node = a_parent.child(a_tag);
             if (!node) {
                 return;
             }
             if (auto value = ParseFloat(node.text().as_string())) {
                 const float keep = (1.0f - std::clamp(*value, 0.0f, 1.0f)) / a_calm;
-                node.text().set(FormatFloat(std::clamp(1.0f - keep, 0.0f, 0.99f)).c_str());
+                SetNumber(node.text(), *value, std::clamp(1.0f - keep, 0.0f, 0.99f), a_changed);
             }
         }
 
-        void ApplyBone(pugi::xml_node a_bone, const PartTune& a_t)
+        void ApplyBone(pugi::xml_node a_bone, const PartTune& a_t, int& a_changed)
         {
             constexpr float big = 1e9f;
-            if (a_t.weight != 1.0f) {
-                ScaleText(a_bone, "mass", a_t.weight, 0.0001f, big);
-            }
+            const auto&     adv = a_t.adv;
+
+            ScaleText(a_bone, "mass", a_t.weight, 0.0001f, big, a_changed);
+
+            // gravity: your own value, or the file's value pulled toward full gravity by "Let it hang"
             if (a_t.customGravity) {
-                auto node = a_bone.child("gravity-factor");
-                if (!node) {
-                    node = a_bone.append_child("gravity-factor");
+                auto existing = a_bone.child("gravity-factor");
+                // a bone without gravity-factor uses full gravity (1.0)
+                const float old = existing ? ParseFloat(existing.text().as_string()).value_or(1.0f) : 1.0f;
+                auto        node = existing ? existing : a_bone.append_child("gravity-factor");
+                if (!existing) {
+                    node.text().set(FormatFloat(old).c_str());
                 }
-                node.text().set(FormatFloat(a_t.gravity).c_str());
+                SetNumber(node.text(), old, a_t.gravity, a_changed);
+            } else if (a_t.hang > 0.0f) {
+                if (auto node = a_bone.child("gravity-factor")) {
+                    const float old = ParseFloat(node.text().as_string()).value_or(1.0f);
+                    SetNumber(node.text(), old, Lerp(old, std::max(old, 1.0f), a_t.hang), a_changed);
+                }
             }
-            if (a_t.calm != 1.0f) {
-                CalmDamping(a_bone, "linearDamping", a_t.calm);
-                CalmDamping(a_bone, "angularDamping", a_t.calm);
-            }
-            if (a_t.bounce != 1.0f) {
-                ScaleText(a_bone, "restitution", a_t.bounce, 0.0f, 1.0f);
+
+            CalmDamping(a_bone, "linearDamping", a_t.calm, a_changed);
+            CalmDamping(a_bone, "angularDamping", a_t.calm, a_changed);
+            ScaleText(a_bone, "restitution", a_t.bounce, 0.0f, 1.0f, a_changed);
+
+            ScaleXYZ(a_bone, "inertia", adv.inertia, 0.0f, big, a_changed);
+            ScaleText(a_bone, "friction", adv.friction, 0.0f, big, a_changed);
+            ScaleText(a_bone, "rollingFriction", adv.rollingFriction, 0.0f, big, a_changed);
+            ScaleText(a_bone, "margin-multiplier", adv.marginMultiplier, 0.0f, big, a_changed);
+
+            if (adv.comOffset != kZero3) {
+                auto transform = ChildOrCreate(a_bone, "centerOfMassTransform");
+                auto origin = ChildOrCreate(transform, "origin");
+                AddXYZ(origin, adv.comOffset, a_changed);
             }
         }
 
-        void ApplySpring(pugi::xml_node a_spring, const PartTune& a_t)
+        void ApplySpring(pugi::xml_node a_spring, const PartTune& a_t, int& a_changed)
         {
             constexpr float big = 1e9f;
-            if (a_t.firmness != 1.0f) {
-                ScaleXYZ(a_spring, "linearStiffness", a_t.firmness, -big, big);
-                ScaleXYZ(a_spring, "angularStiffness", a_t.firmness, -big, big);
+            const auto&     adv = a_t.adv;
+
+            // "Let it hang": along one axis, much softer and more room downward
+            Axis3 hangStiff{};
+            Axis3 hangLower{};
+            if (a_t.hang > 0.0f) {
+                hangStiff[a_t.hangAxis] = Lerp(1.0f, 0.08f, a_t.hang);
+                hangLower[a_t.hangAxis] = Lerp(1.0f, 3.0f, a_t.hang);
             }
-            if (a_t.calm != 1.0f) {
-                ScaleXYZ(a_spring, "linearDamping", a_t.calm, -big, big);
-                ScaleXYZ(a_spring, "angularDamping", a_t.calm, -big, big);
+
+            ScaleXYZ(a_spring, "linearStiffness", Mul(Mul(Uniform(a_t.firmness), adv.stiffness), hangStiff), 0.0f, big, a_changed);
+            ScaleXYZ(a_spring, "angularStiffness", Mul(Uniform(a_t.firmness), adv.angStiffness), 0.0f, big, a_changed);
+            ScaleXYZ(a_spring, "linearDamping", Mul(Uniform(a_t.calm), adv.springDamping), 0.0f, big, a_changed);
+            ScaleXYZ(a_spring, "angularDamping", Mul(Uniform(a_t.calm), adv.angSpringDamping), 0.0f, big, a_changed);
+            ScaleXYZ(a_spring, "linearLowerLimit", Mul(Mul(Uniform(a_t.range), adv.lowerLimit), hangLower), -big, big, a_changed);
+            ScaleXYZ(a_spring, "linearUpperLimit", Mul(Uniform(a_t.range), adv.upperLimit), -big, big, a_changed);
+            ScaleXYZ(a_spring, "angularLowerLimit", Mul(Uniform(a_t.range), adv.angLowerLimit), -3.1f, 3.1f, a_changed);
+            ScaleXYZ(a_spring, "angularUpperLimit", Mul(Uniform(a_t.range), adv.angUpperLimit), -3.1f, 3.1f, a_changed);
+            ScaleXYZ(a_spring, "linearEquilibrium", Uniform(a_t.sag), -big, big, a_changed);
+            ScaleXYZ(a_spring, "linearBounce", Mul(Uniform(a_t.bounce), adv.linBounce), 0.0f, 1.0f, a_changed);
+            ScaleXYZ(a_spring, "angularBounce", Mul(Uniform(a_t.bounce), adv.angBounce), 0.0f, 1.0f, a_changed);
+
+            if (adv.restOffset != kZero3) {
+                AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), adv.restOffset, a_changed);
             }
-            if (a_t.range != 1.0f) {
-                ScaleXYZ(a_spring, "linearLowerLimit", a_t.range, -big, big);
-                ScaleXYZ(a_spring, "linearUpperLimit", a_t.range, -big, big);
-                ScaleXYZ(a_spring, "angularLowerLimit", a_t.range, -3.1f, 3.1f);
-                ScaleXYZ(a_spring, "angularUpperLimit", a_t.range, -3.1f, 3.1f);
+            if (adv.restAngle != kZero3) {
+                AddXYZ(ChildOrCreate(a_spring, "angularEquilibrium"), adv.restAngle, a_changed);
             }
-            if (a_t.sag != 1.0f) {
-                ScaleXYZ(a_spring, "linearEquilibrium", a_t.sag, -big, big);
+        }
+
+        bool IsShape(std::string_view a_tag)
+        {
+            return a_tag == "per-triangle-shape" || a_tag == "per-vertex-shape";
+        }
+
+        void ApplyShape(pugi::xml_node a_shape, const ShapeTune& a_t, int& a_changed)
+        {
+            ScaleText(a_shape, "margin", a_t.margin, 0.0f, 1e6f, a_changed);
+            ScaleText(a_shape, "prenetration", a_t.penetration, 0.0f, 1e6f, a_changed);
+            ScaleText(a_shape, "penetration", a_t.penetration, 0.0f, 1e6f, a_changed);
+
+            std::vector<pugi::xml_node> remove;
+            for (auto child : a_shape.children("no-collide-with-tag")) {
+                const std::string tag(Trim(child.text().as_string()));
+                if (std::ranges::find(a_t.allowTags, tag) != a_t.allowTags.end()) {
+                    remove.push_back(child);
+                }
             }
-            if (a_t.bounce != 1.0f) {
-                ScaleXYZ(a_spring, "linearBounce", a_t.bounce, 0.0f, 1.0f);
-                ScaleXYZ(a_spring, "angularBounce", a_t.bounce, 0.0f, 1.0f);
+            for (auto node : remove) {
+                a_shape.remove_child(node);
+                ++a_changed;
             }
         }
 
@@ -262,6 +379,24 @@ namespace PhysicsXml
                 file->springs.push_back(std::move(spring));
             } else {
                 file->passthrough.push_back(element);
+                if (IsShape(tag)) {
+                    ShapeInfo shape;
+                    shape.name = element.attribute("name").as_string();
+                    shape.kind = std::string(tag);
+                    for (auto child : element.children("tag")) {
+                        shape.tags.emplace_back(Trim(child.text().as_string()));
+                    }
+                    for (auto child : element.children("no-collide-with-tag")) {
+                        shape.noCollideTags.emplace_back(Trim(child.text().as_string()));
+                    }
+                    shape.margin = ParseFloat(element.child("margin").text().as_string()).value_or(0.0f);
+                    auto pen = element.child("prenetration");
+                    if (!pen) {
+                        pen = element.child("penetration");
+                    }
+                    shape.penetration = ParseFloat(pen.text().as_string()).value_or(0.0f);
+                    file->shapes.push_back(std::move(shape));
+                }
             }
         }
 
@@ -298,8 +433,11 @@ namespace PhysicsXml
         return file;
     }
 
-    std::string Generate(const File& a_file, const TuneSet& a_tune)
+    Result Generate(const File& a_file, const Tuning& a_tuning)
     {
+        Result result;
+        int&   changed = result.changedValues;
+
         pugi::xml_document out;
         auto decl = out.append_child(pugi::node_declaration);
         decl.append_attribute("version") = "1.0";
@@ -320,7 +458,7 @@ namespace PhysicsXml
                 element.append_copy(node);
             }
             if (bone.dynamic) {
-                ApplyBone(element, a_tune[static_cast<int>(bone.part)]);
+                ApplyBone(element, a_tuning.parts[static_cast<int>(bone.part)], changed);
             }
         }
 
@@ -331,15 +469,22 @@ namespace PhysicsXml
             for (const auto& [tag, node] : spring.props) {
                 element.append_copy(node);
             }
-            ApplySpring(element, a_tune[static_cast<int>(spring.part)]);
+            ApplySpring(element, a_tuning.parts[static_cast<int>(spring.part)], changed);
         }
 
         for (auto node : a_file.passthrough) {
-            system.append_copy(node);
+            auto copy = system.append_copy(node);
+            if (IsShape(node.name())) {
+                auto it = a_tuning.shapes.find(node.attribute("name").as_string());
+                if (it != a_tuning.shapes.end()) {
+                    ApplyShape(copy, it->second, changed);
+                }
+            }
         }
 
         std::ostringstream stream;
         out.save(stream, "  ", pugi::format_default, pugi::encoding_utf8);
-        return stream.str();
+        result.xml = stream.str();
+        return result;
     }
 }

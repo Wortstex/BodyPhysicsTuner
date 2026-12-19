@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Cbpc.h"
 #include "PhysicsXml.h"
 #include "Settings.h"
 
@@ -24,6 +25,11 @@ namespace Tuner
         std::shared_ptr<const PhysicsXml::File>  file;
         bool                                     paused = false;
         bool                                     tuningActive = false;
+        int                                      lastChangedValues = 0;  // proof that the last apply changed something
+        std::string                              activeFile;              // the generated file your character uses
+
+        std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
+        std::string                              cbpcStatus;
     };
 
     void Init();          // once, when game data is loaded
@@ -31,9 +37,13 @@ namespace Tuner
 
     // Safe to call from the menu (any thread)
     Snapshot GetSnapshot();
-    void     Apply(const TuneSet& a_tune);  // show these values on your character now
+    void     Apply(const Tuning& a_tuning);  // show these values on your character now
     void     ShowOriginal();                // switch back to the file's own physics
     void     Rescan();                      // look for the physics file again
-    void     SetMode(Mode a_mode, const TuneSet& a_saved);
-    void     SetSaved(const TuneSet& a_saved);  // remember saved values without changing anything on screen
+    void     SetMode(Mode a_mode, const Tuning& a_saved);
+    void     SetSaved(const Tuning& a_saved);  // remember saved values without changing anything on screen
+
+    // CBPC (writes CBPC's own config file, then "cbpc reload")
+    void ApplyCbpc(std::shared_ptr<const Cbpc::File> a_file, const CbpcTunes& a_tunes);
+    void RestoreCbpc(std::shared_ptr<const Cbpc::File> a_file);
 }

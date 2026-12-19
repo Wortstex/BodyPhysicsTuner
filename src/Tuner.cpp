@@ -12,8 +12,8 @@ namespace Tuner
         // What the menu asks for. "Original" means: switch back to the untouched file.
         struct Request
         {
-            bool    original = false;
-            TuneSet tune{};
+            bool   original = false;
+            Tuning tune{};
         };
 
         struct State
@@ -33,8 +33,14 @@ namespace Tuner
             bool                   inFlight = false;
             bool                   discovering = false;
 
-            Mode    mode = Mode::Player;
-            TuneSet saved{};
+            Mode   mode = Mode::Player;
+            Tuning saved{};
+
+            int         lastChanged = 0;
+            std::string activeFile;
+
+            std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
+            std::string cbpcStatus;
 
             std::string status = "Waiting for a game to be loaded.";
             Light       light = Light::Waiting;
@@ -359,8 +365,13 @@ namespace Tuner
 
                 std::error_code ec;
                 std::filesystem::create_directories(GeneratedDir(), ec);
+                const auto generated = PhysicsXml::Generate(*file, a_request.tune);
+                {
+                    std::scoped_lock lock(S().mutex);
+                    S().lastChanged = generated.changedValues;
+                }
                 std::ofstream out(GeneratedDir() / keepName, std::ios::binary | std::ios::trunc);
-                out << PhysicsXml::Generate(*file, a_request.tune);
+                out << generated.xml;
                 if (!out) {
                     SetStatus("Couldn't write the tuned file (is the Data folder read-only?).", Light::Problem);
                     Finish();
@@ -400,6 +411,7 @@ namespace Tuner
                     {
                         std::scoped_lock lock(S().mutex);
                         S().tuningActive = !a_request.original;
+                        S().activeFile = newPath;
                         S().status = a_request.original ? "Showing the original physics." : "Your tuning is on your character.";
                         S().light = Light::Good;
                     }
@@ -520,6 +532,11 @@ namespace Tuner
             S().saved = Settings::Get().saved;
         }
         CleanGenerated({});
+        {
+            auto cbpc = Cbpc::LoadAll();
+            std::scoped_lock lock(S().mutex);
+            S().cbpcFiles.assign(cbpc.begin(), cbpc.end());
+        }
 
         if (auto* ui = RE::UI::GetSingleton()) {
             static_cast<RE::BSTEventSource<RE::MenuOpenCloseEvent>*>(ui)->AddEventSink(static_cast<RE::BSTEventSink<RE::MenuOpenCloseEvent>*>(Events::Get()));
@@ -542,8 +559,7 @@ namespace Tuner
             S().tuningActive = false;
             S().active.reset();
             if (S().mode == Mode::Player) {
-                bool anyChange = std::ranges::any_of(S().saved, [](const PartTune& t) { return !t.IsDefault(); });
-                if (anyChange) {
+                if (S().saved != Tuning{}) {
                     S().active = Request{ false, S().saved };
                 }
             }
@@ -577,12 +593,16 @@ namespace Tuner
         snap.file = S().file;
         snap.paused = g_paused.load();
         snap.tuningActive = S().tuningActive;
+        snap.lastChangedValues = S().lastChanged;
+        snap.activeFile = S().activeFile;
+        snap.cbpcFiles = S().cbpcFiles;
+        snap.cbpcStatus = S().cbpcStatus;
         return snap;
     }
 
-    void Apply(const TuneSet& a_tune)
+    void Apply(const Tuning& a_tuning)
     {
-        Queue(Request{ false, a_tune }, true);
+        Queue(Request{ false, a_tuning }, true);
     }
 
     void ShowOriginal()
@@ -605,9 +625,13 @@ namespace Tuner
             }
         }
         RunOnMain([] { Discover(); });
+
+        auto cbpc = Cbpc::LoadAll();
+        std::scoped_lock lock(S().mutex);
+        S().cbpcFiles.assign(cbpc.begin(), cbpc.end());
     }
 
-    void SetMode(Mode a_mode, const TuneSet& a_saved)
+    void SetMode(Mode a_mode, const Tuning& a_saved)
     {
         {
             std::scoped_lock lock(S().mutex);
@@ -621,9 +645,43 @@ namespace Tuner
         }
     }
 
-    void SetSaved(const TuneSet& a_saved)
+    void SetSaved(const Tuning& a_saved)
     {
         std::scoped_lock lock(S().mutex);
         S().saved = a_saved;
+    }
+
+    void ApplyCbpc(std::shared_ptr<const Cbpc::File> a_file, const CbpcTunes& a_tunes)
+    {
+        if (!a_file) {
+            return;
+        }
+        RunOnMain([a_file, a_tunes] {
+            const int changed = Cbpc::Write(*a_file, a_tunes);
+            std::string status;
+            if (changed < 0) {
+                status = std::format("Couldn't write {}. See the log.", a_file->name);
+            } else {
+                Cbpc::ReloadInGame();
+                status = std::format("{}: {} values changed, CBPC reloaded.", a_file->name, changed);
+            }
+            std::scoped_lock lock(S().mutex);
+            S().cbpcStatus = std::move(status);
+        });
+    }
+
+    void RestoreCbpc(std::shared_ptr<const Cbpc::File> a_file)
+    {
+        if (!a_file) {
+            return;
+        }
+        RunOnMain([a_file] {
+            const bool ok = Cbpc::Restore(*a_file);
+            if (ok) {
+                Cbpc::ReloadInGame();
+            }
+            std::scoped_lock lock(S().mutex);
+            S().cbpcStatus = ok ? std::format("{} is back to its original values.", a_file->name) : std::format("Couldn't restore {}. See the log.", a_file->name);
+        });
     }
 }

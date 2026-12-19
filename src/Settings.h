@@ -15,9 +15,50 @@ enum class Part : int
 inline constexpr int kPartCount = static_cast<int>(Part::Count);
 
 const char* PartName(Part a_part);
-Part ClassifyBone(std::string_view a_boneName);
+Part        ClassifyBone(std::string_view a_boneName);
 
-// The slider values for one body part. 1.0 means "as the file has it".
+struct Axis3
+{
+    float x = 1.0f;
+    float y = 1.0f;
+    float z = 1.0f;
+
+    float& operator[](int i) { return i == 0 ? x : (i == 1 ? y : z); }
+    float  operator[](int i) const { return i == 0 ? x : (i == 1 ? y : z); }
+    bool   operator==(const Axis3&) const = default;
+};
+
+inline constexpr Axis3 kZero3{ 0.0f, 0.0f, 0.0f };
+
+// Everything SMP lets you change on a bone and its spring, per axis.
+// Multipliers are 1.0 = unchanged, offsets are 0 = unchanged.
+struct Advanced
+{
+    // springs (<generic-constraint>)
+    Axis3 lowerLimit;                 // x multiplier, how far it may move in the negative direction
+    Axis3 upperLimit;                 // x multiplier, positive direction
+    Axis3 angLowerLimit;              // x multiplier
+    Axis3 angUpperLimit;              // x multiplier
+    Axis3 stiffness;                  // x multiplier
+    Axis3 angStiffness;               // x multiplier
+    Axis3 springDamping;              // x multiplier
+    Axis3 angSpringDamping;           // x multiplier
+    Axis3 restOffset = kZero3;        // + units, added to the resting position (linearEquilibrium)
+    Axis3 restAngle = kZero3;         // + radians, added to the resting tilt (angularEquilibrium)
+    Axis3 linBounce;                  // x multiplier
+    Axis3 angBounce;                  // x multiplier
+
+    // bones (<bone>)
+    Axis3 inertia;                    // x multiplier
+    Axis3 comOffset = kZero3;         // + units, moves the center of mass
+    float friction = 1.0f;            // x multiplier
+    float rollingFriction = 1.0f;     // x multiplier
+    float marginMultiplier = 1.0f;    // x multiplier (collision padding of this bone)
+
+    bool operator==(const Advanced&) const = default;
+};
+
+// The slider values for one body part.
 struct PartTune
 {
     bool  customGravity = false;  // false = keep the file's gravity
@@ -28,12 +69,44 @@ struct PartTune
     float firmness = 1.0f;        // spring stiffness multiplier
     float range = 1.0f;           // movement-limit multiplier
     float bounce = 1.0f;          // rebound multiplier
+    float hang = 0.0f;            // 0..1 "Let it hang": soft and free along the hang axis, pulled by gravity
+    int   hangAxis = 2;           // 0 = X, 1 = Y, 2 = Z (Z is up/down for 3BA bones)
+    Advanced adv{};
 
     [[nodiscard]] bool IsDefault() const;
     bool operator==(const PartTune&) const = default;
 };
 
 using TuneSet = std::array<PartTune, kPartCount>;
+
+// Collision settings for one collision shape of the physics file.
+struct ShapeTune
+{
+    float                    margin = 1.0f;       // x multiplier
+    float                    penetration = 1.0f;  // x multiplier
+    std::vector<std::string> allowTags;           // "no-collide-with-tag" rules that are switched off
+
+    bool operator==(const ShapeTune&) const = default;
+};
+
+using ShapeTunes = std::map<std::string, ShapeTune>;  // by shape name
+
+struct Tuning
+{
+    TuneSet    parts{};
+    ShapeTunes shapes{};
+
+    bool operator==(const Tuning&) const = default;
+};
+
+// CBPC: multiplier / offset per body part and parameter name ("Breasts|stiffness").
+struct CbpcTune
+{
+    float mul = 1.0f;
+    float add = 0.0f;
+    bool  operator==(const CbpcTune&) const = default;
+};
+using CbpcTunes = std::map<std::string, CbpcTune>;
 
 enum class Mode : int
 {
@@ -43,9 +116,10 @@ enum class Mode : int
 
 struct Settings
 {
-    Mode    mode = Mode::Player;
-    bool    livePreview = true;
-    TuneSet saved{};
+    Mode      mode = Mode::Player;
+    bool      livePreview = true;
+    Tuning    saved{};
+    CbpcTunes cbpc{};  // applied to CBPC's own files
 
     static Settings& Get();
     void Load();

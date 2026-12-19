@@ -27,6 +27,63 @@ namespace
         auto  result = std::from_chars(a_text.data(), a_text.data() + a_text.size(), value);
         return result.ec == std::errc() ? value : a_fallback;
     }
+
+    bool ToBool(const std::string& a_text)
+    {
+        return a_text != "0" && Lower(a_text) != "false";
+    }
+
+    std::vector<std::string> SplitList(const std::string& a_text, char a_sep)
+    {
+        std::vector<std::string> out;
+        std::stringstream        stream(a_text);
+        std::string              item;
+        while (std::getline(stream, item, a_sep)) {
+            item = Trim(item);
+            if (!item.empty()) {
+                out.push_back(item);
+            }
+        }
+        return out;
+    }
+
+    // Every float of a part, by name. Used for both reading and writing, so they can't drift apart.
+    template <class Fn>
+    void VisitFloats(PartTune& a_t, Fn&& a_fn)
+    {
+        a_fn("Gravity", a_t.gravity);
+        a_fn("Weight", a_t.weight);
+        a_fn("Sag", a_t.sag);
+        a_fn("Calm", a_t.calm);
+        a_fn("Firmness", a_t.firmness);
+        a_fn("Range", a_t.range);
+        a_fn("Bounce", a_t.bounce);
+        a_fn("Hang", a_t.hang);
+
+        auto axis = [&](const char* a_name, Axis3& a_value) {
+            a_fn(std::string(a_name) + "X", a_value.x);
+            a_fn(std::string(a_name) + "Y", a_value.y);
+            a_fn(std::string(a_name) + "Z", a_value.z);
+        };
+        auto& a = a_t.adv;
+        axis("LowerLimit", a.lowerLimit);
+        axis("UpperLimit", a.upperLimit);
+        axis("AngLowerLimit", a.angLowerLimit);
+        axis("AngUpperLimit", a.angUpperLimit);
+        axis("Stiffness", a.stiffness);
+        axis("AngStiffness", a.angStiffness);
+        axis("SpringDamping", a.springDamping);
+        axis("AngSpringDamping", a.angSpringDamping);
+        axis("RestOffset", a.restOffset);
+        axis("RestAngle", a.restAngle);
+        axis("LinBounce", a.linBounce);
+        axis("AngBounce", a.angBounce);
+        axis("Inertia", a.inertia);
+        axis("ComOffset", a.comOffset);
+        a_fn("Friction", a.friction);
+        a_fn("RollingFriction", a.rollingFriction);
+        a_fn("MarginMultiplier", a.marginMultiplier);
+    }
 }
 
 const char* PartName(Part a_part)
@@ -74,6 +131,7 @@ void Settings::Load()
     }
 
     std::string section;
+    std::string sectionRaw;
     std::string line;
     while (std::getline(file, line)) {
         line = Trim(line);
@@ -81,22 +139,41 @@ void Settings::Load()
             continue;
         }
         if (line.front() == '[' && line.back() == ']') {
-            section = Lower(Trim(line.substr(1, line.size() - 2)));
+            sectionRaw = Trim(line.substr(1, line.size() - 2));
+            section = Lower(sectionRaw);
             continue;
         }
         const auto eq = line.find('=');
         if (eq == std::string::npos) {
             continue;
         }
-        const auto key = Lower(Trim(line.substr(0, eq)));
+        const auto keyRaw = Trim(line.substr(0, eq));
+        const auto key = Lower(keyRaw);
         const auto value = Trim(line.substr(eq + 1));
 
         if (section == "general") {
             if (key == "mode") {
                 mode = Lower(value) == "off" ? Mode::Off : Mode::Player;
             } else if (key == "livepreview") {
-                livePreview = value != "0" && Lower(value) != "false";
+                livePreview = ToBool(value);
             }
+            continue;
+        }
+
+        if (section.starts_with("shape ")) {
+            auto& shape = saved.shapes[sectionRaw.substr(6)];
+            if (key == "margin") shape.margin = ToFloat(value, 1.0f);
+            else if (key == "penetration") shape.penetration = ToFloat(value, 1.0f);
+            else if (key == "allowtags") shape.allowTags = SplitList(value, ',');
+            continue;
+        }
+
+        if (section == "cbpc") {
+            const auto parts = SplitList(value, ',');
+            CbpcTune   tune;
+            if (!parts.empty()) tune.mul = ToFloat(parts[0], 1.0f);
+            if (parts.size() > 1) tune.add = ToFloat(parts[1], 0.0f);
+            cbpc[keyRaw] = tune;
             continue;
         }
 
@@ -104,15 +181,18 @@ void Settings::Load()
             if (section != Lower(PartName(static_cast<Part>(i)))) {
                 continue;
             }
-            auto& tune = saved[i];
-            if (key == "customgravity") tune.customGravity = value != "0" && Lower(value) != "false";
-            else if (key == "gravity") tune.gravity = ToFloat(value, tune.gravity);
-            else if (key == "weight") tune.weight = ToFloat(value, tune.weight);
-            else if (key == "sag") tune.sag = ToFloat(value, tune.sag);
-            else if (key == "calm") tune.calm = ToFloat(value, tune.calm);
-            else if (key == "firmness") tune.firmness = ToFloat(value, tune.firmness);
-            else if (key == "range") tune.range = ToFloat(value, tune.range);
-            else if (key == "bounce") tune.bounce = ToFloat(value, tune.bounce);
+            auto& tune = saved.parts[i];
+            if (key == "customgravity") {
+                tune.customGravity = ToBool(value);
+            } else if (key == "hangaxis") {
+                tune.hangAxis = std::clamp(static_cast<int>(ToFloat(value, 2.0f)), 0, 2);
+            } else {
+                VisitFloats(tune, [&](const std::string& a_name, float& a_value) {
+                    if (Lower(a_name) == key) {
+                        a_value = ToFloat(value, a_value);
+                    }
+                });
+            }
         }
     }
     logger::info("Settings loaded (mode = {})", mode == Mode::Off ? "Off" : "Player");
@@ -132,10 +212,45 @@ void Settings::Save() const
     file << "LivePreview = " << (livePreview ? 1 : 0) << "\n";
 
     for (int i = 0; i < kPartCount; ++i) {
-        const auto& t = saved[i];
+        auto t = saved.parts[i];
+        if (t.IsDefault()) {
+            continue;
+        }
         file << "\n[" << PartName(static_cast<Part>(i)) << "]\n";
-        file << std::format("CustomGravity = {}\nGravity = {:.3f}\nWeight = {:.3f}\nSag = {:.3f}\nCalm = {:.3f}\nFirmness = {:.3f}\nRange = {:.3f}\nBounce = {:.3f}\n",
-            t.customGravity ? 1 : 0, t.gravity, t.weight, t.sag, t.calm, t.firmness, t.range, t.bounce);
+        file << "CustomGravity = " << (t.customGravity ? 1 : 0) << "\n";
+        file << "HangAxis = " << t.hangAxis << "\n";
+        const PartTune defaults{};
+        auto           d = defaults;
+        std::vector<float> defaultValues;
+        VisitFloats(d, [&](const std::string&, float& a_value) { defaultValues.push_back(a_value); });
+        std::size_t index = 0;
+        VisitFloats(t, [&](const std::string& a_name, float& a_value) {
+            if (a_value != defaultValues[index++]) {
+                file << std::format("{} = {:.4f}\n", a_name, a_value);
+            }
+        });
+    }
+
+    for (const auto& [name, shape] : saved.shapes) {
+        if (shape == ShapeTune{}) {
+            continue;
+        }
+        file << "\n[Shape " << name << "]\n";
+        file << std::format("Margin = {:.4f}\nPenetration = {:.4f}\n", shape.margin, shape.penetration);
+        std::string tags;
+        for (const auto& tag : shape.allowTags) {
+            tags += (tags.empty() ? "" : ",") + tag;
+        }
+        file << "AllowTags = " << tags << "\n";
+    }
+
+    if (!cbpc.empty()) {
+        file << "\n[CBPC]\n";
+        for (const auto& [key, tune] : cbpc) {
+            if (tune != CbpcTune{}) {
+                file << std::format("{} = {:.4f},{:.4f}\n", key, tune.mul, tune.add);
+            }
+        }
     }
     logger::info("Settings saved");
 }

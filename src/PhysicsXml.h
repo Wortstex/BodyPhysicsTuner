@@ -34,6 +34,16 @@ namespace PhysicsXml
         std::vector<std::string> boneNames;
     };
 
+    struct ShapeInfo  // a collision shape (<per-triangle-shape> / <per-vertex-shape>)
+    {
+        std::string              name;
+        std::string              kind;
+        std::vector<std::string> tags;           // its own tags
+        std::vector<std::string> noCollideTags;  // tags it ignores
+        float                    margin = 0.0f;
+        float                    penetration = 0.0f;
+    };
+
     struct File
     {
         std::string                        dataPath;  // path relative to Data, as FSMP uses it
@@ -42,11 +52,18 @@ namespace PhysicsXml
         std::vector<Spring>                springs;
         std::vector<pugi::xml_node>        passthrough;  // shapes, other constraint types...
         std::array<PartInfo, kPartCount>   parts{};
+        std::vector<ShapeInfo>             shapes;
         std::string                        error;
 
         [[nodiscard]] int BodyBones() const;  // dynamic bones outside "Other"
     };
 
+    struct Result
+    {
+        std::string xml;
+        int         changedValues = 0;  // how many numbers differ from the original file
+    };
+
     std::shared_ptr<File> Load(const std::string& a_dataPath);
-    std::string           Generate(const File& a_file, const TuneSet& a_tune);
+    Result                Generate(const File& a_file, const Tuning& a_tuning);
 }
