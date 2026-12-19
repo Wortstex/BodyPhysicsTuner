@@ -1,3 +1,4 @@
+#include "Npcs.h"
 #include "Settings.h"
 #include "Tuner.h"
 #include "UI.h"
@@ -29,10 +30,12 @@ namespace
             Settings::Get().Load();
             UI::LoadFromSettings();
             Tuner::Init();
+            Npcs::Init();
             break;
         case SKSE::MessagingInterface::kPostLoadGame:
         case SKSE::MessagingInterface::kNewGame:
             Tuner::OnGameLoaded();
+            Npcs::OnGameLoaded();
             break;
         default:
             break;

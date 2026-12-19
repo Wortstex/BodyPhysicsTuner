@@ -433,8 +433,19 @@ namespace PhysicsXml
         return file;
     }
 
-    Result Generate(const File& a_file, const Tuning& a_tuning)
+    Result Generate(const File& a_file, const Tuning& a_tuning, const std::array<float, kPartCount>* a_mass, const std::array<float, kPartCount>* a_room)
     {
+        // "Real size" works through the same sliders: more weight, more room
+        TuneSet parts = a_tuning.parts;
+        for (int i = 0; i < kPartCount; ++i) {
+            if (a_mass) {
+                parts[i].weight *= (*a_mass)[i];
+            }
+            if (a_room) {
+                parts[i].range *= (*a_room)[i];
+            }
+        }
+
         Result result;
         int&   changed = result.changedValues;
 
@@ -458,7 +469,7 @@ namespace PhysicsXml
                 element.append_copy(node);
             }
             if (bone.dynamic) {
-                ApplyBone(element, a_tuning.parts[static_cast<int>(bone.part)], changed);
+                ApplyBone(element, parts[static_cast<int>(bone.part)], changed);
             }
         }
 
@@ -469,7 +480,7 @@ namespace PhysicsXml
             for (const auto& [tag, node] : spring.props) {
                 element.append_copy(node);
             }
-            ApplySpring(element, a_tuning.parts[static_cast<int>(spring.part)], changed);
+            ApplySpring(element, parts[static_cast<int>(spring.part)], changed);
         }
 
         for (auto node : a_file.passthrough) {

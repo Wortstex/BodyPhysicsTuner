@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <deque>
+#include <tuple>
 #include <unordered_map>
 #include <map>
 #include <set>

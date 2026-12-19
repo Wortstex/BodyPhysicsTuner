@@ -65,5 +65,7 @@ namespace PhysicsXml
     };
 
     std::shared_ptr<File> Load(const std::string& a_dataPath);
-    Result                Generate(const File& a_file, const Tuning& a_tuning);
+    // a_mass / a_room: extra multipliers per body part (from "Real size"), 1 = none
+    Result Generate(const File& a_file, const Tuning& a_tuning,
+        const std::array<float, kPartCount>* a_mass = nullptr, const std::array<float, kPartCount>* a_room = nullptr);
 }

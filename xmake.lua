@@ -5,7 +5,7 @@ set_xmakever("3.0.0")
 includes("lib/commonlibsse-ng")
 
 set_project("BodyPhysicsTuner")
-set_version("2.0.0")
+set_version("2.1.0")
 set_license("MIT")
 
 set_languages("c++23")

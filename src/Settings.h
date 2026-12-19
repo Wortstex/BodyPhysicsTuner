@@ -91,10 +91,20 @@ struct ShapeTune
 
 using ShapeTunes = std::map<std::string, ShapeTune>;  // by shape name
 
+// "Real size": bigger body parts (measured from the real mesh) get more mass.
+struct SizeTune
+{
+    bool  enabled = false;
+    float effect = 1.0f;  // 1 = physically real (twice the volume = twice the mass)
+
+    bool operator==(const SizeTune&) const = default;
+};
+
 struct Tuning
 {
     TuneSet    parts{};
     ShapeTunes shapes{};
+    SizeTune   size{};
 
     bool operator==(const Tuning&) const = default;
 };
@@ -120,6 +130,11 @@ struct Settings
     bool      livePreview = true;
     Tuning    saved{};
     CbpcTunes cbpc{};  // applied to CBPC's own files
+
+    std::array<double, kPartCount> sizeNormal{};  // the measured size that counts as "normal" (x1)
+
+    bool npcsOn = false;  // your saved tuning is also put on NPCs near you
+    int  npcMax = 15;     // at most this many NPCs at once
 
     static Settings& Get();
     void Load();

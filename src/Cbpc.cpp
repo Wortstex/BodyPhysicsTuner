@@ -240,17 +240,18 @@ namespace Cbpc
     const char* Describe(std::string_view a_param)
     {
         const auto p = Lower(std::string(a_param));
-        if (p == "stiffness") return "How strongly it springs back to its resting place. Higher = firmer, moves less.";
-        if (p == "stiffness2") return "Extra spring force that grows quickly the further it moves (keeps big swings in check).";
-        if (p == "damping") return "How quickly movement settles. Higher = stops wobbling sooner.";
-        if (p == "maxoffset") return "Maximum distance it can move away from its resting place.";
-        if (p == "gravitybias") return "CBPC's gravity: a constant pull down that makes the part sag from its modeled shape. 0 = none.";
-        if (p == "gravitycorrection") return "Lifts the resting point to cancel the sag from gravityBias while standing still.";
-        if (p == "timetick" || p == "timestep") return "Simulation step. Smaller = smoother but heavier. Usually leave it alone.";
-        if (p.starts_with("linear")) return "How much the part follows body movement along this direction. Higher = more movement.";
-        if (p.starts_with("rotational")) return "How much the part tilts along this axis when the body moves.";
-        if (p.starts_with("cogoffset")) return "Moves the part's center of gravity. Changes how it swings.";
-        if (p.starts_with("collision")) return "How this part reacts when it touches something (hands, other bodies).";
+        if (p == "stiffness") return "WHAT IT IS\nThe spring that pulls the part back to its resting place.\n\nHIGHER: firmer, moves less, snaps back fast.\nLOWER: softer, moves more.\n\nEXAMPLE: x0.5 = noticeably softer bounce when walking.";
+        if (p == "stiffness2") return "WHAT IT IS\nA second spring that gets much stronger the further the part moves. It keeps big swings in check without making small movement stiff.\n\nHIGHER: big swings get stopped sooner.\nLOWER: big swings can go further.";
+        if (p == "damping") return "WHAT IT IS\nHow quickly movement settles.\n\nHIGHER: one or two wobbles and it's still.\nLOWER: keeps jiggling longer.\n\nEXAMPLE: x1.5 = calmer when you stop running.";
+        if (p == "maxoffset") return "WHAT IT IS\nThe furthest the part may move from its resting place (a hard limit).\n\nHIGHER: bigger swings and more room to drop.\nLOWER: contained movement.";
+        if (p == "gravitybias") return "WHAT IT IS\nCBPC's gravity: a constant pull downward that makes the part sag from its modeled shape. 0 = none.\n\nHIGHER: sags lower.\nLOWER: sits higher.\n\nEXAMPLE: set it to 2-5 for a visible natural sag.";
+        if (p == "gravitycorrection") return "WHAT IT IS\nLifts the resting point back up to cancel part of the sag from gravityBias, so it only shows while moving.\n\nHIGHER: less visible sag at rest.\nLOWER: the sag shows all the time.";
+        if (p == "timetick" || p == "timestep") return "WHAT IT IS\nThe size of one simulation step.\n\nSMALLER: smoother but costs more.\nBIGGER: cheaper but can look jerky.\n\nUsually leave it alone.";
+        if (p.starts_with("linear")) return "WHAT IT IS\nHow much the part follows body movement in this direction (X = side, Y = forward/back, Z = up/down).\n\nHIGHER: moves more that way.\nLOWER: moves less that way. 0 = not at all.\n\nEXAMPLE: linearZ x1.5 = more up/down bounce when running.";
+        if (p.starts_with("rotational")) return "WHAT IT IS\nHow much the part tilts around this axis when the body moves.\n\nHIGHER: tips more.\nLOWER: stays more upright.";
+        if (p.starts_with("cogoffset")) return "WHAT IT IS\nMoves the part's center of gravity, like moving the weight on a pendulum.\n\nHIGHER: swings and tips more.\nLOWER: steadier.";
+        if (p.starts_with("collision")) return "WHAT IT IS\nHow this part reacts when it touches something (hands, other bodies, the floor).\n\nHIGHER/LOWER changes how hard it's pushed away or how much it may sink in, depending on the name.";
+        if (p.starts_with("amplitude") || p.find("amplitude") != std::string::npos) return "WHAT IT IS\nOverall strength of the movement.\n\nHIGHER: everything moves more.\nLOWER: everything moves less.";
         return "A CBPC setting from your config file.";
     }
 }

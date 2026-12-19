@@ -2,7 +2,8 @@
 
 Tune your character's SMP body physics in game and see the change in about a second.
 Gravity, Let it hang, weight, sag, calm, firmness, range and bounce for each body part,
-plus every SMP setting under **Advanced**, a **Collision** tab and a **CBPC** tab.
+plus every SMP setting under **Advanced**, and tabs for **Collision**, **Size** (bigger parts = heavier,
+measured from the real body), **NPCs** (your tuning on nearby NPCs) and **CBPC**.
 
 ## Needs
 - SKSE, Address Library
@@ -22,7 +23,7 @@ Install the zip with Vortex or MO2. That's it.
 Gravity doing nothing? The springs are holding the part up. Use **Let it hang** or lower **Firmness**.
 
 ## Good to know
-- Only your character is changed. NPCs keep their own physics.
+- Only your character is changed, unless you turn on the **NPCs** tab.
 - Your SMP files are never edited. The tuner writes its own copy and switches your character to it.
 - The **CBPC** tab is different: CBPC has no per-character settings, so it edits CBPC's config file
   (backed up first) and affects everyone using it. **Restore original CBPC file** undoes it.

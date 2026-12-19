@@ -42,6 +42,11 @@ namespace Tuner
             std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
             std::string cbpcStatus;
 
+            BodySize::Sizes measured{};
+            BodySize::Sizes normal{};
+            BodySize::Scale scale{};
+            bool            hasMeasured = false;
+
             std::string status = "Waiting for a game to be loaded.";
             Light       light = Light::Waiting;
             bool        tuningActive = false;
@@ -365,7 +370,22 @@ namespace Tuner
 
                 std::error_code ec;
                 std::filesystem::create_directories(GeneratedDir(), ec);
-                const auto generated = PhysicsXml::Generate(*file, a_request.tune);
+                // real size: measure the body as it is right now (after BodySlide, RaceMenu, weight)
+                const auto measured = BodySize::Measure(player, *file);
+                BodySize::Scale scale;
+                {
+                    std::scoped_lock lock(S().mutex);
+                    for (int i = 0; i < kPartCount; ++i) {
+                        if (S().normal[i] <= 0.0 && measured[i] > 0.0) {
+                            S().normal[i] = measured[i];  // first time: your current shape is "normal"
+                        }
+                    }
+                    S().measured = measured;
+                    S().hasMeasured = true;
+                    scale = BodySize::ComputeScale(measured, S().normal, a_request.tune.size);
+                    S().scale = scale;
+                }
+                const auto generated = PhysicsXml::Generate(*file, a_request.tune, &scale.mass, &scale.room);
                 {
                     std::scoped_lock lock(S().mutex);
                     S().lastChanged = generated.changedValues;
@@ -530,6 +550,7 @@ namespace Tuner
             S().sessionTag = std::format("{:x}", std::chrono::duration_cast<std::chrono::seconds>(now).count() & 0xFFFFFF);
             S().mode = Settings::Get().mode;
             S().saved = Settings::Get().saved;
+            S().normal = Settings::Get().sizeNormal;
         }
         CleanGenerated({});
         {
@@ -597,6 +618,10 @@ namespace Tuner
         snap.activeFile = S().activeFile;
         snap.cbpcFiles = S().cbpcFiles;
         snap.cbpcStatus = S().cbpcStatus;
+        snap.measured = S().measured;
+        snap.normal = S().normal;
+        snap.scale = S().scale;
+        snap.hasMeasured = S().hasMeasured;
         return snap;
     }
 
@@ -683,5 +708,54 @@ namespace Tuner
             std::scoped_lock lock(S().mutex);
             S().cbpcStatus = ok ? std::format("{} is back to its original values.", a_file->name) : std::format("Couldn't restore {}. See the log.", a_file->name);
         });
+    }
+
+    void UseCurrentSizeAsNormal()
+    {
+        RunOnMain([] {
+            {
+                std::scoped_lock lock(S().mutex);
+                for (int i = 0; i < kPartCount; ++i) {
+                    if (S().measured[i] > 0.0) {
+                        S().normal[i] = S().measured[i];
+                    }
+                }
+            }
+            Restore();
+        });
+    }
+
+    void MeasureAgain()
+    {
+        RunOnMain([] {
+            std::optional<Request> active;
+            {
+                std::scoped_lock lock(S().mutex);
+                active = S().active;
+            }
+            if (active && !active->original) {
+                Queue(*active, false);  // applying measures the body first
+                return;
+            }
+            // nothing applied: just measure for the display
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            std::shared_ptr<PhysicsXml::File> file;
+            {
+                std::scoped_lock lock(S().mutex);
+                file = S().file;
+            }
+            if (player && file) {
+                const auto measured = BodySize::Measure(player, *file);
+                std::scoped_lock lock(S().mutex);
+                S().measured = measured;
+                S().hasMeasured = true;
+            }
+        });
+    }
+
+    BodySize::Sizes NormalSize()
+    {
+        std::scoped_lock lock(S().mutex);
+        return S().normal;
     }
 }

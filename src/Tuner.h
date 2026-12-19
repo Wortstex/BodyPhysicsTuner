@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BodySize.h"
 #include "Cbpc.h"
 #include "PhysicsXml.h"
 #include "Settings.h"
@@ -30,6 +31,12 @@ namespace Tuner
 
         std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
         std::string                              cbpcStatus;
+
+        // real size
+        BodySize::Sizes measured{};   // last measurement of your body (0 = not found)
+        BodySize::Sizes normal{};     // the size that counts as x1
+        BodySize::Scale scale{};      // what that did to the physics
+        bool            hasMeasured = false;
     };
 
     void Init();          // once, when game data is loaded
@@ -42,6 +49,11 @@ namespace Tuner
     void     Rescan();                      // look for the physics file again
     void     SetMode(Mode a_mode, const Tuning& a_saved);
     void     SetSaved(const Tuning& a_saved);  // remember saved values without changing anything on screen
+
+    // Real size
+    void            UseCurrentSizeAsNormal();     // your shape right now becomes x1
+    void            MeasureAgain();               // re-measure and re-apply
+    BodySize::Sizes NormalSize();
 
     // CBPC (writes CBPC's own config file, then "cbpc reload")
     void ApplyCbpc(std::shared_ptr<const Cbpc::File> a_file, const CbpcTunes& a_tunes);

@@ -156,6 +156,28 @@ void Settings::Load()
                 mode = Lower(value) == "off" ? Mode::Off : Mode::Player;
             } else if (key == "livepreview") {
                 livePreview = ToBool(value);
+            } else if (key == "realsize") {
+                saved.size.enabled = ToBool(value);
+            } else if (key == "realsizeeffect") {
+                saved.size.effect = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            }
+            continue;
+        }
+
+        if (section == "normal size") {
+            for (int i = 0; i < kPartCount; ++i) {
+                if (key == Lower(PartName(static_cast<Part>(i)))) {
+                    sizeNormal[i] = std::max(0.0, static_cast<double>(ToFloat(value, 0.0f)));
+                }
+            }
+            continue;
+        }
+
+        if (section == "npcs") {
+            if (key == "on") {
+                npcsOn = ToBool(value);
+            } else if (key == "max") {
+                npcMax = std::clamp(static_cast<int>(ToFloat(value, 15.0f)), 1, 60);
             }
             continue;
         }
@@ -210,6 +232,21 @@ void Settings::Save() const
     file << "[General]\n";
     file << "Mode = " << (mode == Mode::Off ? "Off" : "Player") << "\n";
     file << "LivePreview = " << (livePreview ? 1 : 0) << "\n";
+    file << "RealSize = " << (saved.size.enabled ? 1 : 0) << "\n";
+    file << std::format("RealSizeEffect = {:.3f}\n", saved.size.effect);
+
+    file << "\n[NPCs]\n";
+    file << "On = " << (npcsOn ? 1 : 0) << "\n";
+    file << "Max = " << npcMax << "\n";
+
+    if (std::ranges::any_of(sizeNormal, [](double v) { return v > 0.0; })) {
+        file << "\n[Normal Size]\n";
+        for (int i = 0; i < kPartCount; ++i) {
+            if (sizeNormal[i] > 0.0) {
+                file << std::format("{} = {:.6g}\n", PartName(static_cast<Part>(i)), sizeNormal[i]);
+            }
+        }
+    }
 
     for (int i = 0; i < kPartCount; ++i) {
         auto t = saved.parts[i];

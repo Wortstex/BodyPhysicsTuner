@@ -1,5 +1,6 @@
 #include "UI.h"
 
+#include "Npcs.h"
 #include "Settings.h"
 #include "Tuner.h"
 
@@ -41,45 +42,163 @@ namespace UI
             const char* text;
         };
 
+        // Every help text has the same shape: what it is, what turning it up/down does, an example.
         constexpr Help kGravityHelp{ "Real gravity",
-            "Pulls this part toward the floor, wherever the floor is.\n"
-            "Standing it hangs down; lying on your back it falls toward the floor, not toward your feet.\n\n"
-            "Tick the box to use your own value instead of the file's.\n"
-            "0 = no gravity   1 = normal   2-5 = extra heavy\n\n"
-            "Gravity only shows if the springs let it: if nothing happens, lower Firmness or use Let it hang." };
+            "WHAT IT IS\n"
+            "A pull toward the floor, like in real life. It follows the world, not the body: standing, the part "
+            "hangs toward your feet; lying on your back, it falls toward the floor (sideways onto your chest), "
+            "not toward your feet.\n\n"
+            "Tick the box to use your own value. Unticked, the file's own value is used (shown greyed out).\n\n"
+            "HIGHER: the part is pulled down harder, sits lower and swings down more after a jump.\n"
+            "LOWER: it floats more, as if lighter. 0 = no gravity at all.\n\n"
+            "EXAMPLE: 1.0 = normal Earth gravity. 1.5-2 = clearly heavy, settles low.\n\n"
+            "NOTE: gravity fights the springs. If nothing happens, the springs are too strong: "
+            "lower Firmness or raise Let it hang." };
         constexpr Help kHangHelp{ "Let it hang",
-            "One slider for a hanging, hair-like drop: along the up/down axis the spring gets much softer and "
-            "gets more room downward, and the file's gravity is pulled toward full gravity.\n\n"
-            "The part keeps its shape and drops as a whole.\n"
-            "0 = off   0.5 = clear drop   1 = hangs freely\n\n"
-            "Wrong direction? Change the axis under Advanced > Let it hang axis." };
+            "WHAT IT IS\n"
+            "A one-slider shortcut for a natural, hanging drop (like hair). Along the up/down direction only, "
+            "it makes the spring much softer, gives the part more room downward, and turns the file's gravity up "
+            "to full. Side-to-side and forward/back stay as they were.\n\n"
+            "HIGHER: the part drops lower and follows gravity in every pose. It keeps its shape and moves as one piece.\n"
+            "LOWER: back to how the file holds it up. 0 = off.\n\n"
+            "EXAMPLE: 0.3 = a little natural drop. 0.6 = clear hanging. 1.0 = hangs freely, almost only gravity holds it.\n\n"
+            "If it moves sideways instead of down, change the axis under Advanced." };
         constexpr Help kWeightHelp{ "Weight",
-            "How heavy the part is.\n"
-            "Heavier = gravity pulls it lower, and it swings slower and longer.\n\n"
-            "x1 = as the file has it   x1.5 = fuller, heavier look" };
+            "WHAT IT IS\n"
+            "How heavy the part is (its mass). Same springs + more weight = it sinks further and moves slower, "
+            "exactly like a heavier object on the same spring.\n\n"
+            "HIGHER: sits lower, swings slower and longer, takes more to get it moving and more to stop it.\n"
+            "LOWER: light and quick, follows your movement almost instantly, sits higher.\n\n"
+            "EXAMPLE: x1.5 = fuller, heavier feel when running. x0.6 = light and perky.\n\n"
+            "TIP: 'Real size' (Size tab) can set this for you from how big the part really is." };
         constexpr Help kSagHelp{ "Sag",
-            "The droop that is built into the file.\n"
-            "It always points toward the feet, even when lying down, which is why it looks wrong in some poses.\n\n"
-            "Tip: lower Sag and use Real gravity instead for natural results in every pose.\n"
-            "x0 = no built-in droop   x1 = as the file has it" };
+            "WHAT IT IS\n"
+            "The resting droop that is built into the physics file: the part's resting point is moved down "
+            "a fixed amount. It's tied to the body, so it always points toward the feet, even when lying down "
+            "(that's why it can look wrong in some poses).\n\n"
+            "HIGHER: rests lower all the time, in every pose.\n"
+            "LOWER: rests closer to the shape you see in BodySlide. x0 = no built-in droop.\n\n"
+            "EXAMPLE: x0.4 + Real gravity 1.0 = natural droop standing that also looks right lying down." };
         constexpr Help kCalmHelp{ "Calm",
-            "How quickly movement settles down.\n\n"
-            "Higher = stops wobbling sooner (heavy, calm)\n"
-            "Lower = keeps jiggling longer" };
+            "WHAT IT IS\n"
+            "How quickly movement dies down after something moves the part (a step, a jump, a hit). "
+            "Think of it as how thick the 'air' around the part is.\n\n"
+            "HIGHER: one or two swings and it's still. Heavy, calm look.\n"
+            "LOWER: keeps wobbling and jiggling for longer after each movement.\n\n"
+            "EXAMPLE: x2 = settles almost at once after you stop running. x0.5 = keeps bouncing for a while." };
         constexpr Help kFirmHelp{ "Firmness",
-            "How strongly the part springs back to its shape.\n\n"
-            "Higher = firm, moves less, sags less\n"
-            "Lower = soft, moves more, gravity pulls it further\n"
-            "Below x0.2 gravity really starts to show." };
+            "WHAT IT IS\n"
+            "How strongly the part springs back to its shape and position. This is the main thing that holds "
+            "the part up against gravity.\n\n"
+            "HIGHER: firm, moves little, barely sags, snaps back fast.\n"
+            "LOWER: soft, moves a lot, and gravity can pull it down much further.\n\n"
+            "EXAMPLE: x2 = firm and tight. x0.3 = soft. Below x0.2 gravity really starts to show." };
         constexpr Help kRangeHelp{ "Range",
-            "How far the part is allowed to move, in every direction.\n\n"
-            "Lower = contained movement\n"
-            "Higher = more freedom, and more room for gravity\n"
-            "Very high values can stretch the body." };
+            "WHAT IT IS\n"
+            "How far the part may move away from its resting place, in every direction. It's a hard limit: "
+            "the part stops when it reaches it, however strong the push or gravity is.\n\n"
+            "HIGHER: bigger swings, and more room to drop down under gravity.\n"
+            "LOWER: movement stays small and contained, even when running.\n\n"
+            "EXAMPLE: if gravity seems to stop halfway, the part is probably hitting this limit: raise Range.\n"
+            "Very high values can stretch the skin around the part." };
         constexpr Help kBounceHelp{ "Bounce",
-            "How much it rebounds when it reaches its limit or touches something.\n\n"
-            "Lower = soft stop\n"
-            "Higher = springy rebound" };
+            "WHAT IT IS\n"
+            "How much the part rebounds when it hits its movement limit or touches something.\n\n"
+            "HIGHER: springy, 'boing' rebound off the limit.\n"
+            "LOWER: soft, dead stop, like landing on a pillow.\n\n"
+            "EXAMPLE: x0.5 = soft and natural. x2 = bouncy, cartoonish." };
+
+        // advanced rows
+        constexpr const char* kRoomMinusHelp =
+            "WHAT IT IS\nHow far it may move toward the negative side of each axis. For 3BA bones: X- = to one side, "
+            "Y- = backward (into the body), Z- = down.\n\n"
+            "HIGHER: more room that way. Raise Z to let it drop lower.\nLOWER: stops sooner that way.\n\n"
+            "EXAMPLE: Z x2 = can hang twice as low before it stops.";
+        constexpr const char* kRoomPlusHelp =
+            "WHAT IT IS\nHow far it may move toward the positive side of each axis (for 3BA: Y+ = forward, Z+ = up).\n\n"
+            "HIGHER: more room that way.\nLOWER: stops sooner that way.\n\n"
+            "EXAMPLE: Z x0.5 = can only bounce up half as far when you jump.";
+        constexpr const char* kTiltMinusHelp =
+            "WHAT IT IS\nHow far it may rotate (tip over) in the negative direction around each axis.\n\n"
+            "HIGHER: tips further when you move.\nLOWER: stays more upright.\n\n"
+            "EXAMPLE: X x2 = tips forward/back more when running.";
+        constexpr const char* kTiltPlusHelp =
+            "WHAT IT IS\nHow far it may rotate in the positive direction around each axis.\n\n"
+            "HIGHER: tips further.\nLOWER: stays more upright.";
+        constexpr const char* kStiffHelp =
+            "WHAT IT IS\nThe spring strength per direction (Firmness, but for one axis at a time).\n\n"
+            "HIGHER: holds its place firmly in that direction.\nLOWER: gives way in that direction.\n\n"
+            "EXAMPLE: Z x0.2 with X/Y x1 = drops down under gravity but doesn't swing more side to side.";
+        constexpr const char* kTiltStiffHelp =
+            "WHAT IT IS\nHow strongly it is turned back to its original angle.\n\n"
+            "HIGHER: stays pointing the way it was modeled.\nLOWER: tips and droops more easily.\n\n"
+            "EXAMPLE: lower it if the part slides down but keeps pointing forward unnaturally.";
+        constexpr const char* kSpringDampHelp =
+            "WHAT IT IS\nHow quickly movement settles in each direction (Calm, per axis).\n\n"
+            "HIGHER: stops wobbling that way sooner.\nLOWER: keeps wobbling that way longer.\n\n"
+            "EXAMPLE: Z x2 = up/down bounce stops fast, side sway stays lively.";
+        constexpr const char* kTiltDampHelp =
+            "WHAT IT IS\nHow quickly rocking/tilting settles.\n\n"
+            "HIGHER: less rocking back and forth.\nLOWER: keeps rocking longer.";
+        constexpr const char* kRestOffsetHelp =
+            "WHAT IT IS\nMoves where the part rests, in game units (1 unit = about 1.4 cm). "
+            "It's fixed to the body (like Sag), so it doesn't care how you're lying.\n\n"
+            "MORE NEGATIVE Z: rests lower.  MORE POSITIVE Y: rests further forward.\n\n"
+            "EXAMPLE: Z -1.5 = sits about 2 cm lower all the time.";
+        constexpr const char* kRestAngleHelp =
+            "WHAT IT IS\nTilts the resting position, in radians (0.1 = about 6 degrees).\n\n"
+            "EXAMPLE: X +0.15 = points slightly more downward when resting (try both signs, it depends on the bone).";
+        constexpr const char* kLinBounceHelp =
+            "WHAT IT IS\nRebound when it hits its movement limit, per direction.\n\n"
+            "HIGHER: bounces back off the limit.\nLOWER: soft stop.\n\n"
+            "EXAMPLE: Z x0.3 = no 'boing' when it reaches the bottom.";
+        constexpr const char* kAngBounceHelp =
+            "WHAT IT IS\nRebound when it hits its tilt limit.\n\nHIGHER: springs back.\nLOWER: soft stop.";
+        constexpr const char* kInertiaHelp =
+            "WHAT IT IS\nHow hard it is to start or stop the part turning (resistance to rotation), per axis.\n\n"
+            "HIGHER: turns slowly and steadily, like something heavy.\nLOWER: twists and flicks quickly.\n\n"
+            "EXAMPLE: x2 = smoother, slower rocking when you turn around.";
+        constexpr const char* kComHelp =
+            "WHAT IT IS\nMoves the bone's balance point, in game units. Like moving the weight on a pendulum.\n\n"
+            "FURTHER AWAY from the body (Y+ for 3BA): swings more, droops more when tipped.\n"
+            "CLOSER: steadier, swings less.\n\n"
+            "EXAMPLE: Z -1 = the weight sits lower in the part, so it hangs and sways more naturally.";
+        constexpr const char* kFrictionHelp =
+            "WHAT IT IS\nHow much it grips instead of sliding when it touches something (arm, other body, clothes).\n\n"
+            "HIGHER: sticks and drags along.\nLOWER: slides off easily.";
+        constexpr const char* kRollingHelp =
+            "WHAT IT IS\nResistance to rolling along a surface it touches.\n\n"
+            "HIGHER: doesn't roll, stays put.\nLOWER: rolls over surfaces more easily.";
+        constexpr const char* kMarginHelp =
+            "WHAT IT IS\nAn invisible cushion around this part's collision.\n\n"
+            "HIGHER: touches things sooner, sinks into arms and bodies less (can look like it floats a bit).\n"
+            "LOWER: closer contact, may sink in more.\n\n"
+            "EXAMPLE: x3 = hands rest on the surface instead of sinking in.";
+
+        // size
+        constexpr Help kSizeHelp{ "Real size",
+            "WHAT IT IS\n"
+            "Measures how big each part really is, from the actual body mesh in game (BodySlide preset + RaceMenu "
+            "morphs + weight slider together), and makes bigger parts heavier.\n\n"
+            "In real life gravity pulls everything the same. Bigger parts drop more because they are heavier "
+            "while the tissue holding them is about the same. This copies exactly that: it raises Weight with "
+            "the size, and gives a bit more movement room so big parts don't hit their limits.\n\n"
+            "EXAMPLE: twice the volume of 'normal' = twice the weight: sits lower, swings slower.\n"
+            "Smaller than normal = lighter and perkier." };
+        constexpr Help kEffectHelp{ "Size effect",
+            "WHAT IT IS\n"
+            "How strongly size changes the weight.\n\n"
+            "1.0 = physically real: twice the volume = twice the weight.\n"
+            "HIGHER: size matters even more (exaggerated).\n"
+            "LOWER: size matters less. 0 = size has no effect.\n\n"
+            "EXAMPLE: 0.5 = twice the volume gives about 1.4x the weight." };
+        constexpr Help kNormalHelp{ "Normal size",
+            "WHAT IT IS\n"
+            "The size that counts as x1. Everything is compared to it.\n\n"
+            "Press the button when your character has a body shape you'd call 'average'. "
+            "Bigger than that becomes heavier, smaller becomes lighter. NPCs are compared to the same normal, "
+            "so a bigger NPC gets more weight than a smaller one.\n\n"
+            "The first time it's set automatically to your shape at that moment." };
 
         // ---------------- presets ----------------
         struct Preset
@@ -246,36 +365,37 @@ namespace UI
             auto& a = t.adv;
             const char* mulFmt = "x%.2f";
 
-            TextWrapped("%s", "Every SMP setting, per direction (X = sideways, Y = forward/back, Z = up/down for 3BA). x1 / 0 = as the file has it.");
+            TextWrapped("%s", "Every SMP setting, one direction at a time. For 3BA bones: X = sideways, Y = forward/back, Z = up/down. "
+                              "x1 (or 0 for offsets) = exactly as the file has it. Hover (?) for what each one does.");
 
             SeparatorText("Movement room");
-            AxisRow("##lower", "Room - (down/back/left)", "How far it may move in the negative direction of each axis.\nFor 3BA, Z- is downward: raise Z to let it drop further.", a.lowerLimit, 0.05f, 6.0f, mulFmt, kLog);
-            AxisRow("##upper", "Room + (up/fwd/right)", "How far it may move in the positive direction of each axis.", a.upperLimit, 0.05f, 6.0f, mulFmt, kLog);
-            AxisRow("##angLower", "Tilt room -", "How far it may rotate (negative direction) around each axis.", a.angLowerLimit, 0.05f, 6.0f, mulFmt, kLog);
-            AxisRow("##angUpper", "Tilt room +", "How far it may rotate (positive direction) around each axis.", a.angUpperLimit, 0.05f, 6.0f, mulFmt, kLog);
+            AxisRow("##lower", "Room - (down/back/left)", kRoomMinusHelp, a.lowerLimit, 0.05f, 6.0f, mulFmt, kLog);
+            AxisRow("##upper", "Room + (up/fwd/right)", kRoomPlusHelp, a.upperLimit, 0.05f, 6.0f, mulFmt, kLog);
+            AxisRow("##angLower", "Tilt room -", kTiltMinusHelp, a.angLowerLimit, 0.05f, 6.0f, mulFmt, kLog);
+            AxisRow("##angUpper", "Tilt room +", kTiltPlusHelp, a.angUpperLimit, 0.05f, 6.0f, mulFmt, kLog);
 
             SeparatorText("Spring strength");
-            AxisRow("##stiff", "Stiffness", "How hard the spring pulls it back, per axis.\nLower Z = it sags/drops more under gravity.", a.stiffness, 0.01f, 10.0f, mulFmt, kLog);
-            AxisRow("##angStiff", "Tilt stiffness", "How hard it is pulled back to its original tilt.", a.angStiffness, 0.01f, 10.0f, mulFmt, kLog);
+            AxisRow("##stiff", "Stiffness", kStiffHelp, a.stiffness, 0.01f, 10.0f, mulFmt, kLog);
+            AxisRow("##angStiff", "Tilt stiffness", kTiltStiffHelp, a.angStiffness, 0.01f, 10.0f, mulFmt, kLog);
 
             SeparatorText("Settling");
-            AxisRow("##springDamp", "Spring damping", "Slows movement along each axis. Higher = settles faster, less wobble.", a.springDamping, 0.05f, 10.0f, mulFmt, kLog);
-            AxisRow("##angDamp", "Tilt damping", "Slows tilting. Higher = less rocking.", a.angSpringDamping, 0.05f, 10.0f, mulFmt, kLog);
+            AxisRow("##springDamp", "Spring damping", kSpringDampHelp, a.springDamping, 0.05f, 10.0f, mulFmt, kLog);
+            AxisRow("##angDamp", "Tilt damping", kTiltDampHelp, a.angSpringDamping, 0.05f, 10.0f, mulFmt, kLog);
 
             SeparatorText("Resting position");
-            AxisRow("##restOffset", "Rest offset", "Moves where the part rests, in game units (1 unit = about 1.4 cm).\nZ negative = rests lower. Fixed to the body, unlike gravity.", a.restOffset, -10.0f, 10.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
-            AxisRow("##restAngle", "Rest tilt", "Tilts the resting position, in radians (0.1 = about 6 degrees).", a.restAngle, -1.0f, 1.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+            AxisRow("##restOffset", "Rest offset", kRestOffsetHelp, a.restOffset, -10.0f, 10.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+            AxisRow("##restAngle", "Rest tilt", kRestAngleHelp, a.restAngle, -1.0f, 1.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
 
             SeparatorText("Bounce at limits");
-            AxisRow("##linBounce", "Bounce", "Rebound when it hits its movement limit, per axis.", a.linBounce, 0.0f, 4.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
-            AxisRow("##angBounce", "Tilt bounce", "Rebound when it hits its tilt limit.", a.angBounce, 0.0f, 4.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
+            AxisRow("##linBounce", "Bounce", kLinBounceHelp, a.linBounce, 0.0f, 4.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
+            AxisRow("##angBounce", "Tilt bounce", kAngBounceHelp, a.angBounce, 0.0f, 4.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
 
             SeparatorText("Bone");
-            AxisRow("##inertia", "Inertia", "Resistance to rotating, per axis. Higher = turns slower and steadier.", a.inertia, 0.05f, 10.0f, mulFmt, kLog);
-            AxisRow("##com", "Center of mass", "Moves the bone's balance point, in game units. Changes how it swings, like a pendulum.", a.comOffset, -5.0f, 5.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
-            OneRow("##friction", "Friction", "How much it grips instead of sliding when it touches something.", a.friction, 0.0f, 5.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
-            OneRow("##rolling", "Rolling friction", "Resistance to rolling along a surface.", a.rollingFriction, 0.0f, 5.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
-            OneRow("##margin", "Collision padding", "Invisible padding around this part's collision. Higher = touches things sooner, sinks in less.", a.marginMultiplier, 0.0f, 10.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
+            AxisRow("##inertia", "Inertia", kInertiaHelp, a.inertia, 0.05f, 10.0f, mulFmt, kLog);
+            AxisRow("##com", "Center of mass", kComHelp, a.comOffset, -5.0f, 5.0f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+            OneRow("##friction", "Friction", kFrictionHelp, a.friction, 0.0f, 5.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
+            OneRow("##rolling", "Rolling friction", kRollingHelp, a.rollingFriction, 0.0f, 5.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
+            OneRow("##margin", "Collision padding", kMarginHelp, a.marginMultiplier, 0.0f, 10.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
 
             SeparatorText("Let it hang axis");
             Label("Axis", 12.0f);
@@ -287,7 +407,8 @@ namespace UI
             if (axisChanged) {
                 g_changed = true;
             }
-            HelpMarker("Let it hang axis", "Which axis is up/down for these bones. For 3BA it's Z. If Let it hang moves the part sideways, try another axis.");
+            HelpMarker("Let it hang axis", "WHAT IT IS\nWhich direction is 'down' for these bones, so Let it hang softens the right one.\n\n"
+                                                         "For 3BA it's Z. If Let it hang makes the part swing sideways or forward instead of dropping, try Y, then X.");
 
             Spacing();
             if (SmallButton("Reset advanced")) {
@@ -298,7 +419,7 @@ namespace UI
         }
 
         // ---------------- one SMP body part tab ----------------
-        void PartTab(Part a_part, const PhysicsXml::PartInfo& a_info)
+        void PartTab(Part a_part, const PhysicsXml::PartInfo& a_info, const Tuner::Snapshot& a_snap)
         {
             auto& t = g_working.parts[static_cast<int>(a_part)];
 
@@ -356,6 +477,12 @@ namespace UI
                 SliderRow("##range", kRangeHelp, &t.range, 0.1f, 6.0f, "x%.2f", kLog);
                 SliderRow("##bounce", kBounceHelp, &t.bounce, 0.0f, 4.0f, "x%.2f", ImGuiSliderFlags_AlwaysClamp);
 
+                if (g_working.size.enabled && a_snap.hasMeasured && a_snap.measured[static_cast<int>(a_part)] > 0.0) {
+                    const int idx = static_cast<int>(a_part);
+                    TextDisabled("Real size: x%.2f of normal -> weight x%.2f, room x%.2f (Size tab)",
+                        a_snap.scale.ratio[idx], a_snap.scale.mass[idx], a_snap.scale.room[idx]);
+                }
+
                 Spacing();
                 if (SmallButton("Reset this part")) {
                     t = PartTune{};
@@ -398,7 +525,10 @@ namespace UI
                     if (IsItemDeactivatedAfterEdit()) {
                         g_changed = true;
                     }
-                    HelpMarker("Padding", "Invisible padding around the shape. Higher = other things stop further away. Too high looks like hovering.");
+                    HelpMarker("Padding", "WHAT IT IS\nAn invisible cushion around this collision shape.\n\n"
+                                         "HIGHER: hands, hair and other parts stop further away from it, so less sinking in.\n"
+                                         "LOWER: things come closer and can sink in.\n\n"
+                                         "EXAMPLE: hair sinks into the shoulders -> raise Padding on the body shape. Too high looks like hovering.");
 
                     std::string penFmt = std::format("x%.2f (file {:.3g})", shape.penetration);
                     Label("Sink-in allowed", 8.0f);
@@ -406,11 +536,18 @@ namespace UI
                     if (IsItemDeactivatedAfterEdit()) {
                         g_changed = true;
                     }
-                    HelpMarker("Sink-in allowed", "How deep something may sink in before it's pushed out. Lower = stricter, but can jitter.");
+                    HelpMarker("Sink-in allowed", "WHAT IT IS\nHow deep something may go into this shape before it's pushed back out.\n\n"
+                                                 "LOWER: stricter, almost no sinking in, but can shake/jitter.\n"
+                                                 "HIGHER: softer contact, smoother, more sinking in.\n\n"
+                                                 "EXAMPLE: parts shake when touching -> raise this a little.");
 
                     if (!shape.noCollideTags.empty()) {
                         AlignTextToFramePadding();
                         Text("%s", "Ignores collisions with:");
+                        HelpMarker("Ignores collisions with", "WHAT IT IS\nTicked = this shape passes through those parts as if they weren't there.\n"
+                                                              "Unticked = they collide and push each other.\n\n"
+                                                              "EXAMPLE: untick 'Lbreast' and 'Rbreast' on the body shape so the breasts rest ON the body "
+                                                              "instead of sinking into it. If it starts to shake, raise Sink-in allowed or tick it again.");
                         for (const auto& tag : shape.noCollideTags) {
                             const bool allowed = std::ranges::find(tune.allowTags, tag) != tune.allowTags.end();
                             bool       ignored = !allowed;
@@ -546,12 +683,156 @@ namespace UI
             }
         }
 
+        // ---------------- real size tab ----------------
+        void SizeTab(const Tuner::Snapshot& a_snap)
+        {
+            TextWrapped("%s", "Bigger body parts get heavier, smaller ones lighter, measured from the real body in game.");
+            Spacing();
+
+            if (Checkbox("Scale weight with real size", &g_working.size.enabled)) {
+                g_changed = true;
+            }
+            HelpMarker(kSizeHelp.label, kSizeHelp.text);
+
+            BeginDisabled(!g_working.size.enabled);
+            Label(kEffectHelp.label, 8.0f);
+            SliderFloat("##sizeEffect", &g_working.size.effect, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (IsItemDeactivatedAfterEdit()) {
+                g_changed = true;
+            }
+            HelpMarker(kEffectHelp.label, kEffectHelp.text);
+            EndDisabled();
+
+            Spacing();
+            if (!a_snap.hasMeasured) {
+                TextWrapped("%s", "Not measured yet. It's measured every time the tuning is put on your character, or press Measure now.");
+            } else if (BeginTable("##sizes", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+                TableSetupColumn("Part");
+                TableSetupColumn("Size vs normal");
+                TableSetupColumn("Weight");
+                TableSetupColumn("Room");
+                TableHeadersRow();
+                for (int i = 0; i < kPartCount; ++i) {
+                    if (a_snap.measured[i] <= 0.0) {
+                        continue;
+                    }
+                    TableNextRow();
+                    TableNextColumn();
+                    Text("%s", PartName(static_cast<Part>(i)));
+                    TableNextColumn();
+                    Text("x%.2f", a_snap.scale.ratio[i]);
+                    TableNextColumn();
+                    Text("x%.2f", a_snap.scale.mass[i]);
+                    TableNextColumn();
+                    Text("x%.2f", a_snap.scale.room[i]);
+                }
+                EndTable();
+                TextDisabled("%s", "Weight and room are added on top of your sliders.");
+            }
+
+            Spacing();
+            if (Button("Use my current shape as normal")) {
+                Tuner::UseCurrentSizeAsNormal();
+            }
+            HelpMarker(kNormalHelp.label, kNormalHelp.text);
+            SameLine();
+            if (Button("Measure now")) {
+                Tuner::MeasureAgain();
+            }
+            SetItemTooltip("%s", "Measure the body again, for example after a weight-gain mod or RaceMenu changed it. (Closing RaceMenu measures by itself.)");
+        }
+
+        // ---------------- NPC tab ----------------
+        void NpcTab()
+        {
+            auto& settings = Settings::Get();
+            const auto snap = Npcs::GetSnapshot();
+
+            TextWrapped("%s",
+                "Puts your saved tuning on NPCs near you too. With Real size on, every NPC is measured, so bigger NPCs get heavier physics than smaller ones.");
+            TextDisabled("%s", "NPCs get your SAVED values. Change sliders, press Save, and tuned NPCs update.");
+            Spacing();
+
+            bool on = settings.npcsOn;
+            if (Checkbox("Use my tuning on NPCs", &on)) {
+                settings.npcsOn = on;
+                if (on) {
+                    settings.saved = g_working;  // they get what you see
+                    Tuner::SetSaved(settings.saved);
+                    Npcs::TurnOn(settings.saved, settings.npcMax);
+                } else {
+                    Npcs::TurnOff();
+                }
+                settings.Save();
+            }
+            HelpMarker("Use my tuning on NPCs",
+                "WHAT IT DOES\n"
+                "On: your current values are saved and put on the nearest NPCs right away (one after another, about 4 per second), "
+                "and on NPCs who show up later, up to the limit below.\n"
+                "Off: every tuned NPC gets their original physics back.\n\n"
+                "It only changes NPCs whose body has SMP physics turned on. Each NPC gets their own temporary copy of the file; "
+                "nothing is stored in your save. After loading it's put on again by itself if this is on.\n\n"
+                "COST: every tuned NPC is a physics file reload (a tiny hitch). Keep the limit low in big cities.");
+
+            Label("Max NPCs", 8.0f);
+            SliderInt("##npcMax", &settings.npcMax, 1, 40, "%d", ImGuiSliderFlags_AlwaysClamp);
+            if (IsItemDeactivatedAfterEdit()) {
+                settings.Save();
+                Npcs::Update(settings.saved, settings.npcMax);
+            }
+            HelpMarker("Max NPCs",
+                "WHAT IT IS\nHow many NPCs can have your tuning at the same time. The nearest ones come first.\n\n"
+                "HIGHER: more NPCs tuned, more work when entering busy places.\n"
+                "LOWER: lighter on performance.\n\n"
+                "EXAMPLE: 10-15 is plenty; FSMP usually only simulates NPCs close to you anyway.");
+
+            BeginDisabled(!settings.npcsOn);
+            if (Button("Apply to NPCs near me again")) {
+                Npcs::Update(settings.saved, settings.npcMax);
+            }
+            EndDisabled();
+            SetItemTooltip("%s", "Re-applies your saved values and fills up to the limit with the nearest NPCs.");
+
+            Spacing();
+            Text("%d NPCs tuned", snap.tuned);
+            if (snap.waiting > 0) {
+                SameLine();
+                TextColored(kYellow, "(%d waiting)", snap.waiting);
+            }
+            if (!snap.rows.empty() && BeginTable("##npcs", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+                TableSetupColumn("NPC");
+                TableSetupColumn("Status");
+                TableSetupColumn("Biggest part");
+                TableHeadersRow();
+                for (const auto& row : snap.rows) {
+                    TableNextRow();
+                    TableNextColumn();
+                    Text("%s", row.name.c_str());
+                    TableNextColumn();
+                    Text("%s", row.status.c_str());
+                    TableNextColumn();
+                    if (row.sizeRatio > 0.0f) {
+                        Text("x%.2f", row.sizeRatio);
+                    } else {
+                        TextDisabled("-");
+                    }
+                }
+                EndTable();
+            }
+        }
+
         // ---------------- the page ----------------
         void __stdcall Render()
         {
             auto& settings = Settings::Get();
             const auto snap = Tuner::GetSnapshot();
             g_changed = false;
+
+            // the core may set "normal size" (first measurement / button): keep it in the INI
+            if (snap.normal != settings.sizeNormal && std::ranges::any_of(snap.normal, [](double v) { return v > 0.0; })) {
+                settings.sizeNormal = snap.normal;
+                settings.Save();
+            }
 
             // status
             const ImVec4 lightColor = snap.light == Tuner::Light::Good ? kGreen :
@@ -626,13 +907,21 @@ namespace UI
                         }
                         if (BeginTabItem(PartName(static_cast<Part>(i)), nullptr, 0)) {
                             PushID(i);
-                            PartTab(static_cast<Part>(i), info);
+                            PartTab(static_cast<Part>(i), info, snap);
                             PopID();
                             EndTabItem();
                         }
                     }
                     if (!snap.file->shapes.empty() && BeginTabItem("Collision", nullptr, 0)) {
                         CollisionTab(*snap.file);
+                        EndTabItem();
+                    }
+                    if (BeginTabItem("Size", nullptr, 0)) {
+                        SizeTab(snap);
+                        EndTabItem();
+                    }
+                    if (BeginTabItem("NPCs", nullptr, 0)) {
+                        NpcTab();
                         EndTabItem();
                     }
                 }
@@ -670,8 +959,9 @@ namespace UI
                 settings.saved = g_working;
                 settings.Save();
                 Tuner::SetSaved(settings.saved);
+                Npcs::Update(settings.saved, settings.npcMax);
             }
-            SetItemTooltip("%s", "Keep these values. With \"On my character\" they are put on automatically from now on.");
+            SetItemTooltip("%s", "Keep these values. With \"On my character\" they are put on automatically from now on. Tuned NPCs update too.");
             SameLine();
             BeginDisabled(!unsaved);
             if (Button("Undo changes")) {
