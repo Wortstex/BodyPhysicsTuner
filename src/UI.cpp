@@ -33,7 +33,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.6.1";
+        constexpr const char* kVersion = "2.6.2";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -219,13 +219,14 @@ namespace UI
         // size
         constexpr Help kSizeHelp{ "Real size",
             "WHAT IT IS\n"
-            "Measures how big each part really is on your character - the real skin in game, with your BodySlide preset, RaceMenu sliders and weight - and makes bigger parts heavier.\n"
-            "\n"
-            "In real life gravity pulls everything the same, but bigger parts are heavier, so they hang lower and swing slower. Twice the volume = twice the weight. Movement room grows with the size too.\n"
-            "\n"
-            "EXAMPLE: 'normal' is 1.0 litre for both breasts together. If yours measure 2.0 litres, they get x2 weight.\n"
-            "\n"
-            "You see the most of it together with Real gravity or Let it hang." };
+            "Measures how big each part really is on your character (BodySlide, RaceMenu and weight together) and gives it the "
+            "physics of that size: twice the volume = twice the weight.\n\n"
+            "The springs and the damping grow with it, like real tissue does. So big parts move heavily and swing a little slower, "
+            "but they don't float around in slow motion.\n\n"
+            "Breasts and butt also get real gravity. Standing, they look almost the same (the body is already drawn hanging). "
+            "You notice the weight when you jump, bend over or lie down.\n\n"
+            "Real gravity or Let it hang on a part's own tab take over for that part.\n\n"
+            "Parts that measure less than 50 ml are left alone." };
         constexpr Help kEffectHelp{ "Size effect",
             "WHAT IT IS\n"
             "How strongly size changes the weight.\n\n"

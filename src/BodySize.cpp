@@ -152,7 +152,8 @@ namespace BodySize
         Scale scale;
         for (int p = 0; p < kPartCount; ++p) {
             float ratio = 1.0f;
-            if (a_measured[p] > 0.0 && a_normal[p] > 0.0) {
+            // a few millilitres only means the bone barely holds any skin: not a size
+            if (a_measured[p] > 50.0 && a_normal[p] > 50.0) {
                 ratio = static_cast<float>(std::clamp(a_measured[p] / a_normal[p], 0.1, 10.0));
             }
             scale.ratio[p] = ratio;

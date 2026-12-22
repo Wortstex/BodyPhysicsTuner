@@ -257,7 +257,19 @@ namespace PhysicsXml
 
         const Axis3 kOnes{ 1.0f, 1.0f, 1.0f };
 
-        void ApplyBone(pugi::xml_node a_bone, const PartTune& a_t, Part a_part, float a_room, int& a_changed)
+        // "Real size" for parts that hang: they get real weight (gravity the file leaves out), and the springs already
+        // carry most of it while standing, because the body you made in BodySlide is drawn hanging already.
+        // So standing looks almost the same, but jumping, bending over and lying down show the weight.
+        constexpr float kRealGravity = 0.6f;
+        constexpr float kCarried = 0.65f;       // this share of the drop is already in the body's shape
+        constexpr float kRealDamping = 0.2f;    // share of critical damping: a few swings, then still
+
+        bool HasRealWeight(const SizeTune& a_size, const PartTune& a_t, Part a_part)
+        {
+            return a_size.enabled && a_size.effect > 0.05f && (a_part == Part::Breasts || a_part == Part::Butt) && !a_t.customGravity && a_t.hang <= 0.0f;
+        }
+
+        void ApplyBone(pugi::xml_node a_bone, const PartTune& a_t, Part a_part, float a_room, bool a_realWeight, int& a_changed)
         {
             constexpr float big = 1e9f;
             const auto&     adv = a_t.adv;
@@ -271,6 +283,9 @@ namespace PhysicsXml
             float want = a_t.customGravity ? std::clamp(a_t.gravity, 0.0f, 1.0f) : old;
             if (a_t.hang > 0.0f) {
                 want = std::max(want, std::min(1.0f, HangTarget(a_t, a_part, a_room, true) * kHangSwing / kGravity));
+            }
+            if (a_realWeight) {
+                want = std::max(want, kRealGravity);
             }
             if (want != old) {
                 auto node = existing ? existing : a_bone.append_child("gravity-factor");
@@ -308,6 +323,10 @@ namespace PhysicsXml
             float massNow = 0.0f;        // ... with your weight
             float pull = 0.0f;           // gravity pull on it with your values (mass * acceleration)
             float pullPlain = 0.0f;      // ... without the extra gravity "Let it hang" asked for
+            float sizeMass = 1.0f;       // how much heavier "Real size" made it
+            float sharedBy = 1.0f;       // how many springs hold this bone together
+            bool  sized = false;         // "Real size" is on
+            bool  realWeight = false;    // ... and gives this part real weight
             bool  anchored = true;       // tied to the skeleton (not to another moving bone)
         };
 
@@ -366,6 +385,9 @@ namespace PhysicsXml
             const bool  limited = std::string_view(a_spring.child("linearStiffnessLimited").text().as_string("true")) != "false";
             const float usable = limited && a_load.massBefore > 0.0f ? a_cap * a_load.massBefore : big;
             const float target = a_t.hang > 0.0f ? HangTarget(a_t, a_part, a_room, a_load.anchored) : 0.0f;
+            // Bigger parts are held by more tissue. With the same springs, 6x the mass would swing in slow motion.
+            // Springs grow almost as much as the mass, so big parts swing only a little slower than small ones.
+            const float sizeSpring = a_load.sized ? std::pow(a_load.sizeMass, 5.0f / 6.0f) : 1.0f;
             const bool  weightChanged = std::abs(a_load.massNow - a_load.massBefore) > 1e-6f * a_load.massBefore;
             for (int i = 0; i < 3; ++i) {
                 auto attr = attrOf("linearStiffness", i);
@@ -374,7 +396,7 @@ namespace PhysicsXml
                 }
                 const float old = number("linearStiffness", i);
                 const float factor = a_t.firmness * adv.stiffness[i];
-                float       next = (weightChanged || factor < 1.0f ? std::min(old, usable) : old) * factor;
+                float       next = (weightChanged || factor < 1.0f ? std::min(old, usable) : old) * factor * sizeSpring;
 
                 const float along = std::abs(a_load.sag[i]);  // how much this axis points at the floor
                 if (target > 0.0f && along > 0.25f && a_load.pull > 0.0f) {
@@ -408,6 +430,34 @@ namespace PhysicsXml
                     }
                 }
                 SetAttr(attr, old, std::clamp(next, 0.0f, big), a_changed, a_spring.child("linearStiffness"));
+
+                const float held = std::min(next, limited && a_load.massNow > 0.0f ? a_cap * a_load.massNow : big);
+                // damping has to grow with the weight too, or heavy parts swing forever
+                if (weightChanged || a_load.sized) {
+                    if (auto damping = attrOf("linearDamping", i)) {
+                        const float was = number("linearDamping", i);
+                        const float before = std::min(old, usable) * a_load.massBefore;
+                        float       goal = before > 0.0f ? was * std::sqrt(held * a_load.massNow / before) : was;
+                        if (a_load.sized) {
+                            goal = std::max(goal, 2.0f * kRealDamping * std::sqrt(held * a_load.massNow) * std::max(a_t.calm, 0.1f));
+                        }
+                        if (goal > was) {
+                            SetAttr(damping, was, goal, a_changed, a_spring.child("linearDamping"));
+                        }
+                    }
+                }
+                if (a_load.realWeight && held > 0.0f && along > 0.05f) {
+                    const float side = a_load.sag[i] > 0.0f ? 1.0f : -1.0f;
+                    const float drop = a_load.pull / a_load.sharedBy * along / held;
+                    AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"),
+                        Axis3{ i == 0 ? -side * drop * kCarried : 0.0f, i == 1 ? -side * drop * kCarried : 0.0f, i == 2 ? -side * drop * kCarried : 0.0f }, a_changed);
+                    const float room = drop * (1.0f - kCarried) * 2.0f;  // rests in the middle of its room, not on the stop
+                    const char* tag = side > 0.0f ? "linearUpperLimit" : "linearLowerLimit";
+                    const float lo = number("linearLowerLimit", i), hi = number("linearUpperLimit", i);
+                    if (lo <= hi && along > 0.5f && (side > 0.0f ? hi : -lo) < room) {
+                        if (auto a = attrOf(tag, i)) SetAttr(a, side > 0.0f ? hi : lo, side * room, a_changed, a_spring.child(tag));
+                    }
+                }
             }
         }
 
@@ -981,7 +1031,7 @@ namespace PhysicsXml
             if (bone.dynamic) {
                 t_owner = bone.name;
                 massBefore[index] = ParseFloat(element.child("mass").text().as_string()).value_or(0.0f);
-                ApplyBone(element, parts[static_cast<int>(bone.part)], bone.part, roomOf(bone.part), changed);
+                ApplyBone(element, parts[static_cast<int>(bone.part)], bone.part, roomOf(bone.part), HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(bone.part)], bone.part), changed);
             }
             massNow[index] = std::max(0.0f, ParseFloat(element.child("mass").text().as_string()).value_or(0.0f));
             const auto gravity = element.child("gravity-factor");
@@ -1078,6 +1128,10 @@ namespace PhysicsXml
                     };
                     load.massBefore = together(massBefore);
                     load.massNow = together(massNow);
+                    load.sharedBy = static_cast<float>(std::max<std::ptrdiff_t>(1, moving >= 0 ? std::ranges::count(movingOf, moving) : 1));
+                    load.sized = a_tuning.size.enabled && a_tuning.size.effect > 0.05f && moving >= 0;
+                    load.sizeMass = a_mass ? (*a_mass)[static_cast<int>(spring.part)] : 1.0f;
+                    load.realWeight = load.sized && HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(spring.part)], spring.part);
                     load.pull = moving >= 0 ? carried[moving] : 0.0f;
                     load.pullPlain = moving >= 0 ? carriedPlain[moving] : 0.0f;
                     ApplySpring(element, tune, spring.part, roomOf(spring.part), load, env.capPerMass, changed);
