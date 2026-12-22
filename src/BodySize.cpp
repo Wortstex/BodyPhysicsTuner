@@ -41,86 +41,109 @@ namespace BodySize
             return value;
         }
 
+        // Skyrim SE keeps skinned positions as 3 full floats, whatever the mesh's "full precision" flag says
+        // (FSMP reads them the same way). Reading them as half floats gives garbage.
         Vec Position(const MeshView& a_mesh, std::uint32_t a_index)
         {
-            const auto* v = a_mesh.vertices + static_cast<std::size_t>(a_index) * a_mesh.stride + a_mesh.posOffset;
-            if (a_mesh.fullPrecision) {
-                return { Read<float>(v), Read<float>(v + 4), Read<float>(v + 8) };
-            }
-            return { HalfToFloat(Read<std::uint16_t>(v)), HalfToFloat(Read<std::uint16_t>(v + 2)), HalfToFloat(Read<std::uint16_t>(v + 4)) };
+            const auto* v = a_mesh.vertices + static_cast<std::size_t>(a_index) * a_mesh.stride;
+            return { Read<float>(v), Read<float>(v + 4), Read<float>(v + 8) };
         }
+    }
 
-        // how much of this vertex belongs to each part (0..1)
-        void PartWeights(const MeshView& a_mesh, const MeshView::Partition& a_part, std::uint32_t a_index, std::array<float, kPartCount>& a_out)
-        {
-            a_out.fill(0.0f);
-            const auto* s = a_mesh.vertices + static_cast<std::size_t>(a_index) * a_mesh.stride + a_mesh.skinOffset;
-            for (int i = 0; i < 4; ++i) {
-                const float weight = HalfToFloat(Read<std::uint16_t>(s + i * 2));
-                const auto  bone = s[8 + i];
-                if (weight <= 0.0f || bone >= a_part.boneToPart.size()) {
-                    continue;
-                }
-                const int part = a_part.boneToPart[bone];
-                if (part >= 0 && part < kPartCount) {
-                    a_out[part] += std::min(weight, 1.0f);
-                }
-            }
+    int SideOf(std::string_view a_boneName)
+    {
+        std::string name = " ";
+        for (unsigned char c : a_boneName) {
+            name += std::isalnum(c) ? static_cast<char>(std::tolower(c)) : ' ';
         }
-
-        template <class F>
-        void ForEachTriangle(const MeshView& a_mesh, F&& a_func)
-        {
-            std::array<float, kPartCount> w0{}, w1{}, w2{};
-            for (const auto& partition : a_mesh.partitions) {
-                for (std::uint32_t t = 0; t < partition.triangleCount; ++t) {
-                    const auto i0 = partition.triangles[t * 3];
-                    const auto i1 = partition.triangles[t * 3 + 1];
-                    const auto i2 = partition.triangles[t * 3 + 2];
-                    if (i0 >= a_mesh.vertexCount || i1 >= a_mesh.vertexCount || i2 >= a_mesh.vertexCount) {
-                        continue;
-                    }
-                    PartWeights(a_mesh, partition, i0, w0);
-                    PartWeights(a_mesh, partition, i1, w1);
-                    PartWeights(a_mesh, partition, i2, w2);
-                    const Vec p0 = Position(a_mesh, i0);
-                    const Vec p1 = Position(a_mesh, i1);
-                    const Vec p2 = Position(a_mesh, i2);
-                    for (int p = 0; p < kPartCount; ++p) {
-                        const double w = (w0[p] + w1[p] + w2[p]) / 3.0;
-                        if (w > 0.05) {
-                            a_func(p, w, p0, p1, p2);
-                        }
-                    }
-                }
-            }
-        }
+        name += ' ';
+        if (name.find(" l ") != std::string::npos || name.find("left") != std::string::npos) return 1;
+        if (name.find(" r ") != std::string::npos || name.find("right") != std::string::npos) return 2;
+        return 0;
     }
 
     Sizes MeasureView(const MeshView& a_mesh)
     {
         Sizes result{};
-        if (!a_mesh.vertices || a_mesh.stride == 0 || a_mesh.vertexCount == 0) {
+        if (!a_mesh.vertices || a_mesh.stride < a_mesh.skinOffset + 12 || a_mesh.stride < 12 || a_mesh.vertexCount == 0) {
             return result;
         }
+        constexpr int   kGroups = kPartCount * 3;
+        constexpr float kEdge = 0.15f;  // skin that belongs to a part by less than this is not counted
 
-        // 1) the weighted center of each part
-        std::array<Vec, kPartCount>    center{};
-        std::array<double, kPartCount> total{};
-        ForEachTriangle(a_mesh, [&](int p, double w, Vec a, Vec b, Vec c) {
-            center[p] = center[p] + (a + b + c) * (w / 3.0);
-            total[p] += w;
-        });
-        for (int p = 0; p < kPartCount; ++p) {
-            if (total[p] > 0.0) {
-                center[p] = center[p] * (1.0 / total[p]);
+        // how much of every vertex belongs to every group
+        std::vector<std::array<float, kGroups>> share(a_mesh.vertexCount);
+        std::array<bool, kGroups>               used{};
+        for (std::uint32_t v = 0; v < a_mesh.vertexCount; ++v) {
+            share[v].fill(0.0f);
+            const auto* s = a_mesh.vertices + static_cast<std::size_t>(v) * a_mesh.stride + a_mesh.skinOffset;
+            for (int i = 0; i < 4; ++i) {
+                const float weight = HalfToFloat(Read<std::uint16_t>(s + i * 2));
+                const auto  bone = s[8 + i];
+                if (weight > 0.0f && bone < a_mesh.boneGroup.size() && a_mesh.boneGroup[bone] >= 0) {
+                    share[v][a_mesh.boneGroup[bone]] += std::min(weight, 1.0f);
+                    used[a_mesh.boneGroup[bone]] = true;
+                }
             }
         }
 
-        // 2) the volume the part's surface encloses around that center
-        ForEachTriangle(a_mesh, [&](int p, double w, Vec a, Vec b, Vec c) {
-            result[p] += w * std::abs(Det(a - center[p], b - center[p], c - center[p])) / 6.0;
-        });
+        for (int g = 0; g < kGroups; ++g) {
+            if (!used[g]) {
+                continue;
+            }
+            std::vector<std::array<std::uint16_t, 3>> skin;
+            std::unordered_map<std::uint32_t, int>    edges;  // open edges: used by exactly one triangle
+            auto key = [](std::uint16_t a, std::uint16_t b) { return static_cast<std::uint32_t>(std::min(a, b)) << 16 | std::max(a, b); };
+            for (const auto& block : a_mesh.triangles) {
+                for (std::uint32_t t = 0; block.list && t < block.count; ++t) {
+                    const std::array<std::uint16_t, 3> tri{ block.list[t * 3], block.list[t * 3 + 1], block.list[t * 3 + 2] };
+                    if (tri[0] >= a_mesh.vertexCount || tri[1] >= a_mesh.vertexCount || tri[2] >= a_mesh.vertexCount) {
+                        continue;
+                    }
+                    if ((share[tri[0]][g] + share[tri[1]][g] + share[tri[2]][g]) / 3.0f < kEdge) {
+                        continue;
+                    }
+                    skin.push_back(tri);
+                    ++edges[key(tri[0], tri[1])];
+                    ++edges[key(tri[1], tri[2])];
+                    ++edges[key(tri[2], tri[0])];
+                }
+            }
+            // the middle of the bulge's edge = the plane it sits on
+            Vec    base, baseAll;
+            double length = 0.0, lengthAll = 0.0;
+            for (const auto& [edge, count] : edges) {
+                if (count != 1) {
+                    continue;
+                }
+                const Vec    a = Position(a_mesh, edge >> 16), b = Position(a_mesh, edge & 0xFFFF);
+                const Vec    d = a - b;
+                const double l = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                // the two sides of a texture seam share a place but not a vertex: both appear once. They are inside the
+                // bulge, so only count edges where the skin really starts to belong to the body instead
+                baseAll = baseAll + (a + b) * (0.5 * l);
+                lengthAll += l;
+                const float  mine = (share[edge >> 16][g] + share[edge & 0xFFFF][g]) * 0.5f;
+                if (mine > 0.6f) {
+                    continue;
+                }
+                base = base + (a + b) * (0.5 * l);
+                length += l;
+            }
+            if (length > 0.0) {
+                base = base * (1.0 / length);
+            } else if (lengthAll > 0.0) {
+                base = baseAll * (1.0 / lengthAll);
+            }  // else a closed mesh: any point works
+            double volume = 0.0;
+            for (const auto& tri : skin) {
+                volume += Det(Position(a_mesh, tri[0]) - base, Position(a_mesh, tri[1]) - base, Position(a_mesh, tri[2]) - base) / 6.0;
+            }
+            volume = std::abs(volume) * kMlPerUnit3;
+            if (std::isfinite(volume) && volume < 200000.0) {  // more than 200 litres is not a body part
+                result[g / 3] += volume;
+            }
+        }
         return result;
     }
 
@@ -179,104 +202,6 @@ namespace BodySize
         }
     }
 
-    Sizes Measure(RE::Actor* a_actor, const PhysicsXml::File& a_file)
-    {
-        Sizes best{};
-        auto* root = a_actor ? a_actor->Get3D(false) : nullptr;
-        if (!root) {
-            return best;
-        }
-
-        std::unordered_map<std::string, int> partOfBone;
-        for (const auto& bone : a_file.bones) {
-            if (bone.dynamic && bone.part != Part::Other) {
-                partOfBone[Lower(bone.name)] = static_cast<int>(bone.part);
-            }
-        }
-        std::set<std::string> shapeNames;  // meshes the physics file itself names (the body)
-        for (const auto& shape : a_file.shapes) {
-            shapeNames.insert(Lower(shape.name));
-        }
-
-        Sizes namedTotal{};
-        bool  foundNamed = false;
-        Sizes largest{};
-
-        RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
-            auto& data = a_geometry->GetGeometryRuntimeData();
-            auto* skin = data.skinInstance.get();
-            auto* partitionData = skin ? skin->skinPartition.get() : nullptr;
-            auto* skinData = skin ? skin->skinData.get() : nullptr;
-            if (!partitionData || !skinData || !skin->bones || partitionData->numPartitions == 0) {
-                return RE::BSVisit::BSVisitControl::kContinue;
-            }
-            const auto boneCount = skinData->GetBoneCount();
-            auto&      first = partitionData->partitions[0];
-            if (!first.buffData || !first.buffData->rawVertexData) {
-                return RE::BSVisit::BSVisitControl::kContinue;
-            }
-
-            Desc desc;
-            std::memcpy(&desc.raw, &first.vertexDesc, sizeof(desc.raw));
-            if (!desc.Flag(RE::BSGraphics::Vertex::VF_SKINNED) || desc.Stride() == 0) {
-                return RE::BSVisit::BSVisitControl::kContinue;
-            }
-
-            MeshView view;
-            view.vertices = first.buffData->rawVertexData;
-            view.vertexCount = partitionData->vertexCount;
-            view.stride = desc.Stride();
-            view.posOffset = desc.Offset(RE::BSGraphics::Vertex::VA_POSITION);
-            view.skinOffset = desc.Offset(RE::BSGraphics::Vertex::VA_SKINNING);
-            view.fullPrecision = desc.Flag(RE::BSGraphics::Vertex::VF_FULLPREC);
-
-            bool anyPart = false;
-            for (std::uint32_t i = 0; i < partitionData->numPartitions; ++i) {
-                auto&                partition = partitionData->partitions[i];
-                MeshView::Partition  out;
-                out.triangles = partition.triList;
-                out.triangleCount = partition.triangles;
-                out.boneToPart.assign(partition.numBones, -1);
-                for (std::uint16_t b = 0; b < partition.numBones && partition.bones; ++b) {
-                    const auto global = partition.bones[b];
-                    if (global >= boneCount || !skin->bones[global]) {
-                        continue;
-                    }
-                    auto it = partOfBone.find(Lower(skin->bones[global]->name.c_str()));
-                    if (it != partOfBone.end()) {
-                        out.boneToPart[b] = it->second;
-                        anyPart = true;
-                    }
-                }
-                if (out.triangles && out.triangleCount > 0) {
-                    view.partitions.push_back(std::move(out));
-                }
-            }
-            if (!anyPart) {
-                return RE::BSVisit::BSVisitControl::kContinue;
-            }
-
-            Sizes sizes{};
-            if (!SafeMeasure(&view, &sizes)) {
-                logger::warn("Couldn't read mesh {} for size", a_geometry->name.c_str());
-                return RE::BSVisit::BSVisitControl::kContinue;
-            }
-            const bool named = shapeNames.contains(Lower(a_geometry->name.c_str()));
-            for (int p = 0; p < kPartCount; ++p) {
-                if (named) {
-                    namedTotal[p] += sizes[p];
-                }
-                largest[p] = std::max(largest[p], sizes[p]);
-            }
-            foundNamed |= named;
-            return RE::BSVisit::BSVisitControl::kContinue;
-        });
-
-        // the body mesh named in the physics file is the most reliable; clothing could make it look bigger
-        best = foundNamed ? namedTotal : largest;
-        return best;
-    }
-
     namespace
     {
         struct SkinView
@@ -306,213 +231,377 @@ namespace BodySize
                 return false;
             }
             std::memcpy(&a_out.desc.raw, &first.vertexDesc, sizeof(a_out.desc.raw));
-            if (!a_out.desc.Flag(RE::BSGraphics::Vertex::VF_SKINNED) || a_out.desc.Stride() == 0) {
+            if (!a_out.desc.Flag(RE::BSGraphics::Vertex::VF_SKINNED) || !a_out.desc.Flag(RE::BSGraphics::Vertex::VF_VERTEX)) {
                 return false;
             }
             a_out.vertices = first.buffData->rawVertexData;
             a_out.vertexCount = a_out.partitions->vertexCount;
             a_out.boneCount = a_out.skinData->GetBoneCount();
-            return true;
+            return a_out.desc.Stride() >= a_out.desc.Offset(RE::BSGraphics::Vertex::VA_SKINNING) + 12 && a_out.desc.Stride() >= 16;
         }
 
-        RE::NiPoint3 RawPosition(const SkinView& a_view, std::uint32_t a_index)
-        {
-            const auto* v = a_view.vertices + static_cast<std::size_t>(a_index) * a_view.desc.Stride() + a_view.desc.Offset(RE::BSGraphics::Vertex::VA_POSITION);
-            if (a_view.desc.Flag(RE::BSGraphics::Vertex::VF_FULLPREC)) {
-                return { Read<float>(v), Read<float>(v + 4), Read<float>(v + 8) };
-            }
-            return { HalfToFloat(Read<std::uint16_t>(v)), HalfToFloat(Read<std::uint16_t>(v + 2)), HalfToFloat(Read<std::uint16_t>(v + 4)) };
-        }
-
-        // the 4 (global bone, weight) pairs of a vertex inside one partition
-        int Influences(const SkinView& a_view, const RE::NiSkinPartition::Partition& a_part, std::uint32_t a_index,
-            std::array<std::uint16_t, 4>& a_bones, std::array<float, 4>& a_weights)
-        {
-            const auto* s = a_view.vertices + static_cast<std::size_t>(a_index) * a_view.desc.Stride() + a_view.desc.Offset(RE::BSGraphics::Vertex::VA_SKINNING);
-            int count = 0;
-            for (int i = 0; i < 4; ++i) {
-                const float weight = HalfToFloat(Read<std::uint16_t>(s + i * 2));
-                const auto  local = s[8 + i];
-                if (weight <= 0.0f || local >= a_part.numBones || !a_part.bones) {
-                    continue;
-                }
-                const auto global = a_part.bones[local];
-                if (global >= a_view.boneCount || !a_view.skin->bones[global]) {
-                    continue;
-                }
-                a_bones[count] = global;
-                a_weights[count] = std::min(weight, 1.0f);
-                ++count;
-            }
-            return count;
-        }
-
-        std::unordered_map<std::string, int> DynamicPartBones(const PhysicsXml::File& a_file)
+        // moving bones of the file -> group (part * 3 + side)
+        std::unordered_map<std::string, int> GroupOfBones(const PhysicsXml::File& a_file)
         {
             std::unordered_map<std::string, int> out;
             for (const auto& bone : a_file.bones) {
                 if (bone.dynamic) {
-                    out[Lower(bone.name)] = static_cast<int>(bone.part);
+                    out[Lower(bone.name)] = static_cast<int>(bone.part) * 3 + SideOf(bone.name);
                 }
             }
             return out;
         }
 
-        std::set<std::string> ShapeNames(const PhysicsXml::File& a_file)
+        // the 3D of the item that carries the physics file (hidden collision meshes live there)
+        RE::NiAVObject* ItemModel(RE::Actor* a_actor, RE::FormID a_addon)
         {
-            std::set<std::string> names;
-            for (const auto& shape : a_file.shapes) {
-                names.insert(Lower(shape.name));
+            const auto& biped = a_actor->GetBiped(false);
+            if (biped && a_addon) {
+                for (auto& object : biped->objects) {
+                    if (object.addon && object.addon->GetFormID() == a_addon && object.partClone) {
+                        return object.partClone.get();
+                    }
+                }
             }
-            return names;
+            return nullptr;
         }
 
-        // cached list of the vertices that belong to a part, so each frame only has to move them
-        struct HighlightCache
+        // How likely a mesh is the skin you see: visible first, then painted with the skin shader, then not a
+        // helper mesh inside the physics item.
+        int SkinScore(RE::BSGeometry* a_geometry, RE::NiAVObject* a_root, RE::NiAVObject* a_item)
         {
-            const void*                 geometry = nullptr;
-            std::uint32_t               vertexCount = 0;
-            int                         part = -1;
-            const PhysicsXml::File*     file = nullptr;
-            std::vector<std::pair<std::uint32_t, std::uint16_t>> vertices;  // (vertex, partition)
-        };
-        HighlightCache g_cache;
-    }
-
-    Highlight HighlightPart(RE::Actor* a_actor, const PhysicsXml::File& a_file, int a_part, std::size_t a_maxPoints)
-    {
-        Highlight out;
-        auto* root = a_actor ? a_actor->Get3D(false) : nullptr;
-        if (!root || a_part < 0 || a_part >= kPartCount) {
-            return out;
-        }
-        const auto partOfBone = DynamicPartBones(a_file);
-        const auto shapeNames = ShapeNames(a_file);
-
-        // the mesh to use: one named in the physics file that has this part's bones, else any that has them
-        SkinView best{};
-        bool     bestNamed = false;
-        int      bestBones = 0;
-        RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
-            SkinView view;
-            if (!Open(a_geometry, view)) {
-                return RE::BSVisit::BSVisitControl::kContinue;
-            }
-            int partBones = 0;
-            for (std::uint32_t b = 0; b < view.boneCount; ++b) {
-                if (auto* bone = view.skin->bones[b]) {
-                    auto it = partOfBone.find(Lower(bone->name.c_str()));
-                    partBones += (it != partOfBone.end() && it->second == a_part) ? 1 : 0;
+            bool visible = true;
+            bool inItem = false;
+            for (RE::NiAVObject* at = a_geometry; at; at = at->parent) {
+                visible = visible && !at->GetAppCulled();
+                inItem |= at == a_item;
+                if (at == a_root) {
+                    break;
                 }
             }
-            if (partBones == 0) {
-                return RE::BSVisit::BSVisitControl::kContinue;
+            bool  skin = false;
+            auto* shader = a_geometry->GetGeometryRuntimeData().shaderProperty.get();
+            if (!shader) {
+                visible = false;  // nothing to draw it with: an invisible collision mesh
+            } else if (shader->material) {
+                skin = shader->material->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGenRGBTint;
             }
-            const bool named = shapeNames.contains(Lower(a_geometry->name.c_str()));
-            if ((named && !bestNamed) || (named == bestNamed && partBones > bestBones)) {
-                best = view;
-                bestNamed = named;
-                bestBones = partBones;
-            }
-            return RE::BSVisit::BSVisitControl::kContinue;
-        });
-        if (!best.geometry) {
-            return out;
+            return (visible ? 4 : 0) + (skin ? 2 : 0) + (inItem ? 0 : 1);
         }
 
-        std::array<std::uint16_t, 4> bones{};
-        std::array<float, 4>         weights{};
-        auto partWeight = [&](std::uint32_t a_vertex, const RE::NiSkinPartition::Partition& a_p) {
-            float total = 0.0f;
-            const int n = Influences(best, a_p, a_vertex, bones, weights);
-            for (int i = 0; i < n; ++i) {
-                auto it = partOfBone.find(Lower(best.skin->bones[bones[i]]->name.c_str()));
-                if (it != partOfBone.end() && it->second == a_part) {
-                    total += weights[i];
-                }
-            }
-            return std::min(total, 1.0f);
+        struct Candidate
+        {
+            SkinView                    view;
+            int                         score = 0;
+            std::array<int, kPartCount> bones{};  // moving bones of each part in this mesh
         };
 
-        // (re)build the list of this part's vertices when the mesh or part changed
-        if (g_cache.geometry != best.geometry || g_cache.vertexCount != best.vertexCount || g_cache.part != a_part || g_cache.file != &a_file) {
-            g_cache = {};
-            g_cache.geometry = best.geometry;
-            g_cache.vertexCount = best.vertexCount;
-            g_cache.part = a_part;
-            g_cache.file = &a_file;
-            std::vector<bool> seen(best.vertexCount, false);
-            std::vector<std::pair<std::uint32_t, std::uint16_t>> all;
-            for (std::uint16_t p = 0; p < best.partitions->numPartitions; ++p) {
-                auto& partition = best.partitions->partitions[p];
-                if (!partition.triList) {
+        std::vector<Candidate> FindSkins(RE::Actor* a_actor, const std::unordered_map<std::string, int>& a_groups, RE::FormID a_addon)
+        {
+            std::vector<Candidate> out;
+            auto*                  root = a_actor->Get3D(false);
+            auto*                  item = ItemModel(a_actor, a_addon);
+            if (!root) {
+                return out;
+            }
+            RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+                Candidate c;
+                if (Open(a_geometry, c.view)) {
+                    bool any = false;
+                    for (std::uint32_t b = 0; b < c.view.boneCount; ++b) {
+                        if (auto* bone = c.view.skin->bones[b]) {
+                            if (auto it = a_groups.find(Lower(bone->name.c_str())); it != a_groups.end()) {
+                                ++c.bones[it->second / 3];
+                                any = true;
+                            }
+                        }
+                    }
+                    if (any) {
+                        c.score = SkinScore(a_geometry, root, item);
+                        out.push_back(c);
+                    }
+                }
+                return RE::BSVisit::BSVisitControl::kContinue;
+            });
+            return out;
+        }
+
+        const Candidate* BestFor(const std::vector<Candidate>& a_skins, int a_part)
+        {
+            const Candidate* best = nullptr;
+            for (const auto& c : a_skins) {
+                if (c.bones[a_part] == 0) {
                     continue;
                 }
-                for (std::uint32_t t = 0; t < partition.triangles * 3u; ++t) {
-                    const auto v = partition.triList[t];
-                    if (v >= best.vertexCount || seen[v]) {
-                        continue;
+                if (!best || std::tuple(c.score, c.bones[a_part], c.view.vertexCount) > std::tuple(best->score, best->bones[a_part], best->view.vertexCount)) {
+                    best = &c;
+                }
+            }
+            return best;
+        }
+
+        RE::NiPoint3 RawPosition(const SkinView& a_view, std::uint32_t a_index)
+        {
+            const auto* v = a_view.vertices + static_cast<std::size_t>(a_index) * a_view.desc.Stride();
+            return { Read<float>(v), Read<float>(v + 4), Read<float>(v + 8) };
+        }
+
+        // The skin of one part, worked out once and then only moved with the bones each frame
+        struct HighlightCache
+        {
+            struct Point
+            {
+                std::uint32_t                vertex = 0;
+                std::array<std::uint8_t, 4>  bone{};
+                std::array<float, 4>         weight{};
+                float                        mine = 0.0f;
+            };
+            RE::NiPointer<RE::BSGeometry>             geometry;  // keeps the mesh alive while we use it
+            const void*                               vertices = nullptr;
+            const void*                               skin = nullptr;
+            std::shared_ptr<const PhysicsXml::File>   file;
+            int                                       part = -1;
+            RE::FormID                                actor = 0;
+            std::vector<Point>                        points;
+            std::vector<std::array<std::uint16_t, 3>> triangles;
+            std::vector<char>                         boneIsMine;
+            bool                                      inverted = false;  // triangles go around the other way
+            std::chrono::steady_clock::time_point     checked{};
+        };
+        // never destroyed on purpose: releasing a mesh while the game shuts down could crash on exit
+        HighlightCache& g_cache = *new HighlightCache;
+
+        void BuildCache(const SkinView& a_view, const std::unordered_map<std::string, int>& a_groups, int a_part)
+        {
+            constexpr std::size_t kMaxTriangles = 9000;
+            g_cache.points.clear();
+            g_cache.triangles.clear();
+            g_cache.boneIsMine.assign(a_view.boneCount, 0);
+            for (std::uint32_t b = 0; b < a_view.boneCount; ++b) {
+                if (auto* bone = a_view.skin->bones[b]) {
+                    auto it = a_groups.find(Lower(bone->name.c_str()));
+                    g_cache.boneIsMine[b] = it != a_groups.end() && it->second / 3 == a_part;
+                }
+            }
+            std::vector<int> slot(a_view.vertexCount, -1);
+            const auto       skinOffset = a_view.desc.Offset(RE::BSGraphics::Vertex::VA_SKINNING);
+            for (std::uint32_t v = 0; v < a_view.vertexCount && g_cache.points.size() < 0xFFF0; ++v) {
+                const auto* s = a_view.vertices + static_cast<std::size_t>(v) * a_view.desc.Stride() + skinOffset;
+                HighlightCache::Point p;
+                p.vertex = v;
+                float total = 0.0f;
+                for (int i = 0; i < 4; ++i) {
+                    const float weight = HalfToFloat(Read<std::uint16_t>(s + i * 2));
+                    const auto  bone = s[8 + i];  // counts through the whole mesh's bone list (same as FSMP)
+                    if (weight > 0.0f && bone < a_view.boneCount && a_view.skin->bones[bone]) {
+                        p.bone[i] = bone;
+                        p.weight[i] = std::min(weight, 1.0f);
+                        total += p.weight[i];
+                        p.mine += g_cache.boneIsMine[bone] ? p.weight[i] : 0.0f;
                     }
-                    seen[v] = true;
-                    if (partWeight(v, partition) > 0.3f) {
-                        all.emplace_back(v, p);
+                }
+                if (total <= 0.0f || p.mine / total < 0.1f) {
+                    continue;
+                }
+                for (auto& w : p.weight) {
+                    w /= total;
+                }
+                p.mine = std::min(p.mine / total, 1.0f);
+                slot[v] = static_cast<int>(g_cache.points.size());
+                g_cache.points.push_back(p);
+            }
+            for (std::uint32_t i = 0; i < a_view.partitions->numPartitions; ++i) {
+                const auto& partition = a_view.partitions->partitions[i];
+                for (std::uint32_t t = 0; partition.triList && t < partition.triangles; ++t) {
+                    const auto a = partition.triList[t * 3], b = partition.triList[t * 3 + 1], c = partition.triList[t * 3 + 2];
+                    if (a < slot.size() && b < slot.size() && c < slot.size() && slot[a] >= 0 && slot[b] >= 0 && slot[c] >= 0 && g_cache.triangles.size() < kMaxTriangles) {
+                        g_cache.triangles.push_back({ static_cast<std::uint16_t>(slot[a]), static_cast<std::uint16_t>(slot[b]), static_cast<std::uint16_t>(slot[c]) });
                     }
                 }
             }
-            const std::size_t step = std::max<std::size_t>(1, (all.size() + a_maxPoints - 1) / std::max<std::size_t>(a_maxPoints, 1));
-            for (std::size_t i = 0; i < all.size(); i += step) {
-                g_cache.vertices.push_back(all[i]);
+            // which side is out: a bulge seen from its middle encloses a positive volume
+            Vec middle;
+            for (const auto& p : g_cache.points) {
+                const auto at = RawPosition(a_view, p.vertex);
+                middle = middle + Vec{ at.x, at.y, at.z } * (1.0 / static_cast<double>(g_cache.points.size()));
             }
+            double volume = 0.0;
+            for (const auto& t : g_cache.triangles) {
+                Vec corner[3];
+                for (int i = 0; i < 3; ++i) {
+                    const auto at = RawPosition(a_view, g_cache.points[t[i]].vertex);
+                    corner[i] = Vec{ at.x, at.y, at.z } - middle;
+                }
+                volume += Det(corner[0], corner[1], corner[2]);
+            }
+            g_cache.inverted = volume < 0.0;
         }
+    }
 
-        // skin each vertex: world = sum of weight * (bone world * skin-to-bone) * vertex
-        std::unordered_map<std::uint16_t, RE::NiTransform> boneXf;
-        auto transformOf = [&](std::uint16_t a_bone) -> const RE::NiTransform& {
-            auto it = boneXf.find(a_bone);
-            if (it == boneXf.end()) {
-                it = boneXf.emplace(a_bone, best.skin->bones[a_bone]->world * best.skinData->GetBoneDataSkinToBone(a_bone)).first;
-            }
-            return it->second;
-        };
-
-        std::unordered_map<std::string, std::pair<RE::NiPoint3, float>> centers;
-        for (const auto& [v, p] : g_cache.vertices) {
-            auto&      partition = best.partitions->partitions[p];
-            const int  n = Influences(best, partition, v, bones, weights);
-            const auto local = RawPosition(best, v);
-            RE::NiPoint3 world{};
-            float        total = 0.0f;
-            float        mine = 0.0f;
-            for (int i = 0; i < n; ++i) {
-                world += transformOf(bones[i]) * local * weights[i];
-                total += weights[i];
-            }
-            if (total <= 0.0f) {
+    Sizes Measure(RE::Actor* a_actor, const PhysicsXml::File& a_file, RE::FormID a_addon)
+    {
+        Sizes best{};
+        if (!a_actor || !a_actor->Get3D(false)) {
+            return best;
+        }
+        const auto groups = GroupOfBones(a_file);
+        const auto skins = FindSkins(a_actor, groups, a_addon);
+        std::unordered_map<const Candidate*, Sizes> done;
+        for (int p = 0; p < kPartCount; ++p) {
+            const auto* c = BestFor(skins, p);
+            if (!c || static_cast<Part>(p) == Part::Other) {
                 continue;
             }
-            world = world / total;
-            for (int i = 0; i < n; ++i) {
-                const auto name = std::string(best.skin->bones[bones[i]]->name.c_str());
-                auto it = partOfBone.find(Lower(name));
-                if (it != partOfBone.end() && it->second == a_part) {
-                    mine += weights[i];
-                    auto& c = centers[name];
-                    c.first += world * weights[i];
-                    c.second += weights[i];
+            auto it = done.find(c);
+            if (it == done.end()) {
+                MeshView view;
+                view.vertices = c->view.vertices;
+                view.vertexCount = c->view.vertexCount;
+                view.stride = c->view.desc.Stride();
+                view.skinOffset = c->view.desc.Offset(RE::BSGraphics::Vertex::VA_SKINNING);
+                view.boneGroup.assign(c->view.boneCount, -1);
+                for (std::uint32_t b = 0; b < c->view.boneCount; ++b) {
+                    if (auto* bone = c->view.skin->bones[b]) {
+                        if (auto g = groups.find(Lower(bone->name.c_str())); g != groups.end()) {
+                            view.boneGroup[b] = g->second;
+                        }
+                    }
+                }
+                for (std::uint32_t i = 0; i < c->view.partitions->numPartitions; ++i) {
+                    const auto& partition = c->view.partitions->partitions[i];
+                    view.triangles.push_back({ partition.triList, partition.triangles });
+                }
+                Sizes sizes{};
+                if (!SafeMeasure(&view, &sizes)) {
+                    logger::warn("Couldn't read mesh {} for size", c->view.geometry->name.c_str());
+                    sizes = {};
+                }
+                it = done.emplace(c, sizes).first;
+            }
+            best[p] = it->second[p];
+        }
+        return best;
+    }
+
+    std::vector<Axis3> SagDirections(RE::Actor* a_actor, const PhysicsXml::File& a_file)
+    {
+        std::vector<Axis3> out;
+        auto*              root = a_actor ? a_actor->Get3D(false) : nullptr;
+        if (!root || a_actor->IsInRagdollState()) {
+            return out;
+        }
+        if (auto* state = a_actor->AsActorState(); state && state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+            return out;
+        }
+        for (std::size_t i = 0; i < a_file.springs.size(); ++i) {
+            const auto& spring = a_file.springs[i];
+            const auto  frame = PhysicsXml::FrameOf(a_file, i);
+            // the still bone (skeleton side) gives the direction; the moving one may be swinging right now
+            auto* node = root->GetObjectByName(frame.movingIsA ? spring.bodyB : spring.bodyA);
+            if (!node) {
+                node = root->GetObjectByName(frame.movingIsA ? spring.bodyA : spring.bodyB);
+            }
+            if (!node) {
+                out.push_back(kZero3);  // unknown: the generator uses its own guess
+                continue;
+            }
+            const auto& r = node->world.rotate;
+            // world down (0, 0, -1) seen from the bone = minus the third row of its rotation
+            const float down[3] = { -r.entry[2][0], -r.entry[2][1], -r.entry[2][2] };
+            const float x = frame.quat[0], y = frame.quat[1], z = frame.quat[2], w = frame.quat[3];
+            const float axis[3][3] = {
+                { 1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w) },
+                { 2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w) },
+                { 2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y) },
+            };
+            Axis3 sag{ 0, 0, 0 };
+            for (int a = 0; a < 3; ++a) {
+                sag[a] = frame.Sign() * (axis[a][0] * down[0] + axis[a][1] * down[1] + axis[a][2] * down[2]);
+            }
+            out.push_back(sag);
+        }
+        return out;
+    }
+
+    Highlight HighlightPart(RE::Actor* a_actor, const std::shared_ptr<const PhysicsXml::File>& a_file, int a_part, RE::FormID a_addon)
+    {
+        Highlight out;
+        if (!a_actor || !a_actor->Get3D(false) || !a_file || a_part < 0 || a_part >= kPartCount) {
+            g_cache = {};
+            return out;
+        }
+        // look for the right mesh twice a second (clothes, RaceMenu rebuilds); move the points every frame
+        const auto now = std::chrono::steady_clock::now();
+        if (!g_cache.geometry || g_cache.file != a_file || g_cache.part != a_part || g_cache.actor != a_actor->GetFormID() ||
+            now - g_cache.checked > std::chrono::milliseconds(500)) {
+            const auto  groups = GroupOfBones(*a_file);
+            const auto  skins = FindSkins(a_actor, groups, a_addon);
+            const auto* best = BestFor(skins, a_part);
+            if (!best) {
+                g_cache = {};
+                return out;
+            }
+            const bool same = g_cache.geometry.get() == best->view.geometry && g_cache.vertices == best->view.vertices && g_cache.skin == best->view.skin &&
+                              g_cache.file == a_file && g_cache.part == a_part;
+            if (!same) {
+                g_cache.geometry.reset(best->view.geometry);
+                g_cache.vertices = best->view.vertices;
+                g_cache.skin = best->view.skin;
+                g_cache.file = a_file;
+                g_cache.part = a_part;
+                g_cache.actor = a_actor->GetFormID();
+                BuildCache(best->view, groups, a_part);
+            }
+            g_cache.checked = now;
+        }
+
+        SkinView view;
+        if (!Open(g_cache.geometry.get(), view) || view.vertices != g_cache.vertices || view.skin != g_cache.skin || view.boneCount != g_cache.boneIsMine.size()) {
+            g_cache = {};
+            return out;
+        }
+        out.mesh = view.geometry->name.c_str();
+
+        // skin each point: world = sum of weight * (bone world * skin-to-bone) * point
+        std::vector<RE::NiTransform>                         transform(view.boneCount);
+        std::vector<char>                                    ready(view.boneCount, 0);
+        std::vector<std::pair<RE::NiPoint3, float>>          centers(view.boneCount);
+        out.points.reserve(g_cache.points.size());
+        out.weights.reserve(g_cache.points.size());
+        for (const auto& p : g_cache.points) {
+            const auto   local = RawPosition(view, p.vertex);
+            RE::NiPoint3 world{};
+            for (int i = 0; i < 4; ++i) {
+                const auto b = p.bone[i];
+                if (p.weight[i] <= 0.0f || !view.skin->bones[b]) {
+                    continue;
+                }
+                if (!ready[b]) {
+                    transform[b] = view.skin->bones[b]->world * view.skinData->GetBoneDataSkinToBone(b);
+                    ready[b] = 1;
+                }
+                world += transform[b] * local * p.weight[i];
+            }
+            for (int i = 0; i < 4; ++i) {
+                if (p.weight[i] > 0.0f && g_cache.boneIsMine[p.bone[i]]) {
+                    centers[p.bone[i]].first += world * p.weight[i];
+                    centers[p.bone[i]].second += p.weight[i];
                 }
             }
             out.points.push_back(world);
-            out.weights.push_back(std::min(mine / total, 1.0f));
+            out.weights.push_back(p.mine);
         }
-        for (auto& [name, c] : centers) {
-            if (c.second > 0.0f) {
-                out.boneCenters.emplace_back(name, c.first / c.second);
+        out.triangles = g_cache.triangles;
+        out.inverted = g_cache.inverted;
+        for (std::uint32_t b = 0; b < view.boneCount; ++b) {
+            if (centers[b].second > 0.0f && view.skin->bones[b]) {
+                out.boneCenters.emplace_back(view.skin->bones[b]->name.c_str(), centers[b].first / centers[b].second);
             }
         }
         return out;
     }
 
-    std::vector<ShapeReport> InspectShapes(RE::Actor* a_actor, const PhysicsXml::File& a_file, const std::vector<std::string>& a_extraMeshes)
+    std::vector<ShapeReport> InspectShapes(RE::Actor* a_actor, const PhysicsXml::File& a_file, const std::vector<std::string>& a_extraMeshes, RE::FormID a_addon)
     {
         std::vector<ShapeReport> reports;
         for (const auto& shape : a_file.shapes) {
@@ -525,31 +614,61 @@ namespace BodySize
         if (!root) {
             return reports;
         }
-        const auto partOfBone = DynamicPartBones(a_file);
-        RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
-            const auto name = Lower(a_geometry->name.c_str());
-            for (auto& report : reports) {
-                if (Lower(report.name) != name) {
-                    continue;
+        std::unordered_map<std::string, int> partOfBone;
+        for (const auto& [name, group] : GroupOfBones(a_file)) {
+            partOfBone[name] = group / 3;
+        }
+
+        auto visit = [&](RE::NiAVObject* a_root, bool a_item) {
+            RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
+                const auto name = Lower(a_geometry->name.c_str());
+                for (auto& report : reports) {
+                    if (Lower(report.name) != name) {
+                        continue;
+                    }
+                    if (a_item) {
+                        report.inItem = true;
+                        continue;
+                    }
+                    report.found = true;
+                    SkinView view;
+                    if (!Open(a_geometry, view)) {
+                        continue;
+                    }
+                    report.vertices += view.vertexCount;
+                    for (std::uint32_t b = 0; b < view.boneCount; ++b) {
+                        if (auto* bone = view.skin->bones[b]) {
+                            auto it = partOfBone.find(Lower(bone->name.c_str()));
+                            if (it != partOfBone.end()) {
+                                report.parts[it->second] = true;
+                                report.moves = true;
+                                const std::string boneName = bone->name.c_str();
+                                if (std::ranges::find(report.movingBones, boneName) == report.movingBones.end()) {
+                                    report.movingBones.push_back(boneName);
+                                }
+                            }
+                        }
+                    }
                 }
-                report.found = true;
-                SkinView view;
-                if (!Open(a_geometry, view)) {
-                    continue;
-                }
-                report.vertices += view.vertexCount;
-                for (std::uint32_t b = 0; b < view.boneCount; ++b) {
-                    if (auto* bone = view.skin->bones[b]) {
-                        auto it = partOfBone.find(Lower(bone->name.c_str()));
-                        if (it != partOfBone.end()) {
-                            report.parts[it->second] = true;
-                            report.moves = true;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            });
+        };
+        visit(root, false);
+
+        // FSMP only looks inside the physics item's own 3D: check that too
+        if (a_addon) {
+            const auto& biped = a_actor->GetBiped(false);
+            if (biped) {
+                for (auto& object : biped->objects) {
+                    if (object.addon && object.addon->GetFormID() == a_addon && object.partClone) {
+                        visit(object.partClone.get(), true);
+                        for (auto& report : reports) {
+                            report.itemChecked = true;
                         }
                     }
                 }
             }
-            return RE::BSVisit::BSVisitControl::kContinue;
-        });
+        }
         return reports;
     }
 #endif

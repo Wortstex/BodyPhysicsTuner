@@ -146,6 +146,11 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
         if (eq == std::string::npos) {
             continue;
         }
+        // "SB ..." sections belong to SOFTBODY's own physics file
+        const bool  soft = section.starts_with("sb ");
+        const auto  sec = soft ? section.substr(3) : section;
+        const auto  secRaw = soft ? sectionRaw.substr(3) : sectionRaw;
+        auto&       target = soft ? softbody : saved;
         const auto keyRaw = Trim(line.substr(0, eq));
         const auto key = Lower(keyRaw);
         const auto value = Trim(line.substr(eq + 1));
@@ -163,6 +168,10 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
                 keepGameRunning = ToBool(value);
             } else if (key == "showonbody") {
                 showOnBody = ToBool(value);
+            } else if (key == "highlightstyle") {
+                highlightStyle = std::clamp(static_cast<int>(ToFloat(value, 0.0f)), 0, 1);
+            } else if (key == "showbones") {
+                showBones = ToBool(value);
             } else if (key == "racemenukeep") {
                 raceMenuKeep = ToBool(value);
             } else if (key == "racemenulive") {
@@ -185,7 +194,8 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
             continue;
         }
 
-        if (section == "normal size") {
+        // (the old "Normal Size" section of versions before 2.6 held wrong numbers and is ignored)
+        if (section == "normal volume") {
             for (int i = 0; i < kPartCount; ++i) {
                 if (key == Lower(PartName(static_cast<Part>(i)))) {
                     sizeNormal[i] = std::max(0.0, static_cast<double>(ToFloat(value, 0.0f)));
@@ -203,12 +213,12 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
             continue;
         }
 
-        if (section.starts_with("extra shape ")) {
-            const auto mesh = sectionRaw.substr(12);
-            auto it = std::ranges::find_if(saved.extraShapes, [&](const ExtraShape& e) { return e.mesh == mesh; });
-            if (it == saved.extraShapes.end()) {
-                saved.extraShapes.push_back({ mesh });
-                it = std::prev(saved.extraShapes.end());
+        if (sec.starts_with("extra shape ")) {
+            const auto mesh = secRaw.substr(12);
+            auto it = std::ranges::find_if(target.extraShapes, [&](const ExtraShape& e) { return e.mesh == mesh; });
+            if (it == target.extraShapes.end()) {
+                target.extraShapes.push_back({ mesh });
+                it = std::prev(target.extraShapes.end());
             }
             if (key == "kind") it->perVertex = Lower(value) == "points";
             else if (key == "margin") it->margin = std::max(0.0f, ToFloat(value, 0.3f));
@@ -216,13 +226,18 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
             continue;
         }
 
-        if (section.starts_with("shape ")) {
-            auto& shape = saved.shapes[sectionRaw.substr(6)];
+        if (sec.starts_with("shape ")) {
+            auto& shape = target.shapes[secRaw.substr(6)];
             if (key == "margin") shape.margin = ToFloat(value, 1.0f);
             else if (key == "penetration") shape.penetration = ToFloat(value, 1.0f);
             else if (key == "allowtags") shape.allowTags = SplitList(value, ',');
             else if (key == "blocktags") shape.blockTags = SplitList(value, ',');
             else if (key == "skinthreshold") shape.skinThreshold = std::clamp(ToFloat(value, 0.0f), 0.0f, 0.95f);
+            continue;
+        }
+
+        if (sec == "raw") {
+            target.raw[keyRaw] = ToFloat(value, 0.0f);
             continue;
         }
 
@@ -236,14 +251,14 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
         }
 
         for (int i = 0; i < kPartCount; ++i) {
-            if (section != Lower(PartName(static_cast<Part>(i)))) {
+            if (sec != Lower(PartName(static_cast<Part>(i)))) {
                 continue;
             }
-            auto& tune = saved.parts[i];
+            auto& tune = target.parts[i];
             if (key == "customgravity") {
                 tune.customGravity = ToBool(value);
-            } else if (key == "hangaxis") {
-                tune.hangAxis = std::clamp(static_cast<int>(ToFloat(value, 2.0f)), 0, 2);
+            } else if (key == "hangdirection") {  // ("HangAxis" of older versions pointed the wrong way: ignored)
+                tune.hangAxis = std::clamp(static_cast<int>(ToFloat(value, -1.0f)), -1, 2);
             } else {
                 VisitFloats(tune, [&](const std::string& a_name, float& a_value) {
                     if (Lower(a_name) == key) {
@@ -277,6 +292,8 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << std::format("RealSizeEffect = {:.3f}\n", saved.size.effect);
     file << "KeepGameRunning = " << (keepGameRunning ? 1 : 0) << "\n";
     file << "ShowOnBody = " << (showOnBody ? 1 : 0) << "\n";
+    file << "HighlightStyle = " << highlightStyle << "\n";
+    file << "ShowBones = " << (showBones ? 1 : 0) << "\n";
     file << "RaceMenuKeep = " << (raceMenuKeep ? 1 : 0) << "\n";
     file << std::format("RaceMenuDelay = {:.2f}\n", raceMenuDelay);
     file << "RaceMenuLive = " << (raceMenuLive ? 1 : 0) << "\n";
@@ -293,7 +310,7 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << "Max = " << npcMax << "\n";
 
     if (std::ranges::any_of(sizeNormal, [](double v) { return v > 0.0; })) {
-        file << "\n[Normal Size]\n";
+        file << "\n[Normal Volume]\n";
         for (int i = 0; i < kPartCount; ++i) {
             if (sizeNormal[i] > 0.0) {
                 file << std::format("{} = {:.6g}\n", PartName(static_cast<Part>(i)), sizeNormal[i]);
@@ -301,50 +318,62 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
         }
     }
 
-    for (int i = 0; i < kPartCount; ++i) {
-        auto t = saved.parts[i];
-        if (t.IsDefault()) {
-            continue;
-        }
-        file << "\n[" << PartName(static_cast<Part>(i)) << "]\n";
-        file << "CustomGravity = " << (t.customGravity ? 1 : 0) << "\n";
-        file << "HangAxis = " << t.hangAxis << "\n";
-        const PartTune defaults{};
-        auto           d = defaults;
-        std::vector<float> defaultValues;
-        VisitFloats(d, [&](const std::string&, float& a_value) { defaultValues.push_back(a_value); });
-        std::size_t index = 0;
-        VisitFloats(t, [&](const std::string& a_name, float& a_value) {
-            if (a_value != defaultValues[index++]) {
-                file << std::format("{} = {:.4f}\n", a_name, a_value);
+    auto writeTuning = [&](const Tuning& a_tuning, const char* a_prefix) {
+        for (int i = 0; i < kPartCount; ++i) {
+            auto t = a_tuning.parts[i];
+            if (t.IsDefault()) {
+                continue;
             }
-        });
-    }
+            file << "\n[" << a_prefix << PartName(static_cast<Part>(i)) << "]\n";
+            file << "CustomGravity = " << (t.customGravity ? 1 : 0) << "\n";
+            if (t.hangAxis >= 0) {
+                file << "HangDirection = " << t.hangAxis << "\n";
+            }
+            const PartTune defaults{};
+            auto           d = defaults;
+            std::vector<float> defaultValues;
+            VisitFloats(d, [&](const std::string&, float& a_value) { defaultValues.push_back(a_value); });
+            std::size_t index = 0;
+            VisitFloats(t, [&](const std::string& a_name, float& a_value) {
+                if (a_value != defaultValues[index++]) {
+                    file << std::format("{} = {:.4f}\n", a_name, a_value);
+                }
+            });
+        }
 
-    for (const auto& [name, shape] : saved.shapes) {
-        if (shape == ShapeTune{}) {
-            continue;
+        for (const auto& [name, shape] : a_tuning.shapes) {
+            if (shape == ShapeTune{}) {
+                continue;
+            }
+            file << "\n[" << a_prefix << "Shape " << name << "]\n";
+            file << std::format("Margin = {:.4f}\nPenetration = {:.4f}\n", shape.margin, shape.penetration);
+            std::string tags;
+            for (const auto& tag : shape.allowTags) {
+                tags += (tags.empty() ? "" : ",") + tag;
+            }
+            file << "AllowTags = " << tags << "\n";
+            std::string blocked;
+            for (const auto& tag : shape.blockTags) {
+                blocked += (blocked.empty() ? "" : ",") + tag;
+            }
+            file << "BlockTags = " << blocked << "\n";
+            file << std::format("SkinThreshold = {:.3f}\n", shape.skinThreshold);
         }
-        file << "\n[Shape " << name << "]\n";
-        file << std::format("Margin = {:.4f}\nPenetration = {:.4f}\n", shape.margin, shape.penetration);
-        std::string tags;
-        for (const auto& tag : shape.allowTags) {
-            tags += (tags.empty() ? "" : ",") + tag;
-        }
-        file << "AllowTags = " << tags << "\n";
-        std::string blocked;
-        for (const auto& tag : shape.blockTags) {
-            blocked += (blocked.empty() ? "" : ",") + tag;
-        }
-        file << "BlockTags = " << blocked << "\n";
-        file << std::format("SkinThreshold = {:.3f}\n", shape.skinThreshold);
-    }
 
-    for (const auto& extra : saved.extraShapes) {
-        file << "\n[Extra Shape " << extra.mesh << "]\n";
-        file << "Kind = " << (extra.perVertex ? "points" : "triangles") << "\n";
-        file << std::format("Margin = {:.4f}\nPenetration = {:.4f}\n", extra.margin, extra.penetration);
-    }
+        for (const auto& extra : a_tuning.extraShapes) {
+            file << "\n[" << a_prefix << "Extra Shape " << extra.mesh << "]\n";
+            file << "Kind = " << (extra.perVertex ? "points" : "triangles") << "\n";
+            file << std::format("Margin = {:.4f}\nPenetration = {:.4f}\n", extra.margin, extra.penetration);
+        }
+        if (!a_tuning.raw.empty()) {
+            file << "\n[" << a_prefix << "Raw]\n";
+            for (const auto& [key, value] : a_tuning.raw) {
+                file << std::format("{} = {:.7g}\n", key, value);
+            }
+        }
+    };
+    writeTuning(saved, "");
+    writeTuning(softbody, "SB ");
 
     if (!cbpc.empty()) {
         file << "\n[CBPC]\n";

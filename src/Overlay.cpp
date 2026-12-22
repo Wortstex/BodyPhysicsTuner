@@ -9,22 +9,23 @@ namespace Overlay
         struct Target
         {
             std::string bone;
-            std::string frameBone;              // the spring's frame belongs to this bone (bodyB)
-            float       quat[4]{ 0, 0, 0, 1 };  // frameInB basis (x, y, z, w)
+            std::string frameBone;              // the still bone whose directions the spring uses
+            float       quat[4]{ 0, 0, 0, 1 };  // turned by this
+            float       sign = 1.0f;            // -1: higher numbers move the part against the arrow, so we flip the arrow
             bool        hasFrame = false;
         };
 
         struct State
         {
-            std::mutex                              mutex;
-            std::shared_ptr<const PhysicsXml::File> file;
-            int                                     part = -1;
-            bool                                    axes = false;
-            std::vector<Target>                     targets;  // built when file/part change
-            std::vector<Marker>                     markers;
-            std::vector<Point>                      cloud;
-            bool                                    busy = false;
-            std::chrono::steady_clock::time_point   last{};
+            std::mutex                            mutex;
+            Request                               request;
+            std::vector<Target>                   targets;  // built when file/part change
+            std::vector<Marker>                   markers;
+            std::vector<Point>                    points;
+            std::vector<Triangle>                 triangles;
+            std::string                           mesh;
+            bool                                  busy = false;
+            std::chrono::steady_clock::time_point last{};
         };
 
         State& S()
@@ -33,7 +34,9 @@ namespace Overlay
             return state;
         }
 
-        constexpr float kAxisLength = 6.0f;  // game units (about 8 cm)
+        constexpr float       kAxisLength = 6.0f;  // game units (about 8 cm)
+        constexpr std::size_t kMaxDots = 700;
+        constexpr std::size_t kMaxPainted = 3500;
 
         std::vector<Target> BuildTargets(const PhysicsXml::File& a_file, int a_part)
         {
@@ -45,22 +48,16 @@ namespace Overlay
                 Target t;
                 t.bone = bone.name;
                 // the first spring that moves this bone decides the arrow directions
-                for (const auto& spring : a_file.springs) {
+                for (std::size_t i = 0; i < a_file.springs.size(); ++i) {
+                    const auto& spring = a_file.springs[i];
                     if (spring.bodyA != bone.name && spring.bodyB != bone.name) {
                         continue;
                     }
-                    t.frameBone = spring.bodyB;
-                    t.hasFrame = true;
-                    for (const auto& [tag, node] : spring.props) {
-                        if (tag == "frameInB") {
-                            if (auto basis = node.child("basis")) {
-                                t.quat[0] = basis.attribute("x").as_float(0.0f);
-                                t.quat[1] = basis.attribute("y").as_float(0.0f);
-                                t.quat[2] = basis.attribute("z").as_float(0.0f);
-                                t.quat[3] = basis.attribute("w").as_float(1.0f);
-                            }
-                        }
-                    }
+                    const auto frame = PhysicsXml::FrameOf(a_file, i);
+                    t.frameBone = frame.movingIsA ? spring.bodyB : spring.bodyA;
+                    std::copy(std::begin(frame.quat), std::end(frame.quat), std::begin(t.quat));
+                    t.sign = frame.Sign();
+                    t.hasFrame = spring.kind == PhysicsXml::SpringKind::Generic;
                     break;
                 }
                 targets.push_back(std::move(t));
@@ -99,37 +96,67 @@ namespace Overlay
             return a_x >= -0.1f && a_x <= 1.1f && a_y >= -0.1f && a_y <= 1.1f;
         }
 
-        constexpr std::size_t kMaxPoints = 450;
-
         // main thread
         void Sample()
         {
-            std::vector<Target>                     targets;
-            std::shared_ptr<const PhysicsXml::File> file;
-            int                                     part = -1;
-            bool                                    axes = false;
+            Request             request;
+            std::vector<Target> targets;
             {
                 std::scoped_lock lock(S().mutex);
+                request = S().request;
                 targets = S().targets;
-                file = S().file;
-                part = S().part;
-                axes = S().axes;
             }
-            std::vector<Marker> markers;
-            std::vector<Point>  cloud;
-            auto*               player = RE::PlayerCharacter::GetSingleton();
-            auto*               root = player ? player->Get3D(false) : nullptr;
-            auto*               camera = RE::Main::WorldRootCamera();
-            if (root && camera && file) {
+            std::vector<Marker>   markers;
+            std::vector<Point>    points;
+            std::vector<Triangle> triangles;
+            std::string           mesh;
+            auto*                 player = RE::PlayerCharacter::GetSingleton();
+            auto*                 root = player ? player->Get3D(false) : nullptr;
+            auto*                 camera = RE::Main::WorldRootCamera();
+            if (root && camera && request.file) {
                 // the part's real skin, wherever physics and animation put it this frame
-                const auto highlight = BodySize::HighlightPart(player, *file, part, kMaxPoints);
+                const auto highlight = BodySize::HighlightPart(player, request.file, request.part, request.addon);
+                mesh = highlight.mesh;
+
+                std::vector<Point> screen(highlight.points.size());
+                std::vector<char>  visible(highlight.points.size(), 0);
                 for (std::size_t i = 0; i < highlight.points.size(); ++i) {
-                    Point p;
-                    p.weight = highlight.weights[i];
-                    if (ToScreen(camera, highlight.points[i], p.x, p.y)) {
-                        cloud.push_back(p);
+                    screen[i].weight = highlight.weights[i];
+                    visible[i] = ToScreen(camera, highlight.points[i], screen[i].x, screen[i].y);
+                }
+
+                // only skin that faces the camera
+                std::vector<char>          front(screen.size(), 0);
+                std::vector<std::uint32_t> facing;
+                for (std::uint32_t t = 0; t < highlight.triangles.size(); ++t) {
+                    const auto& [a, b, c] = highlight.triangles[t];
+                    if (!visible[a] || !visible[b] || !visible[c]) {
+                        continue;
+                    }
+                    const float turn = (screen[b].x - screen[a].x) * (screen[c].y - screen[a].y) - (screen[b].y - screen[a].y) * (screen[c].x - screen[a].x);
+                    if (highlight.inverted ? turn > 0.0f : turn < 0.0f) {
+                        facing.push_back(t);
+                        front[a] = front[b] = front[c] = 1;
                     }
                 }
+
+                if (request.paint && facing.size() <= kMaxPainted) {
+                    triangles.reserve(facing.size());
+                    for (const auto t : facing) {
+                        const auto& [a, b, c] = highlight.triangles[t];
+                        triangles.push_back({ { screen[a], screen[b], screen[c] } });
+                    }
+                } else {
+                    const auto        total = static_cast<std::size_t>(std::ranges::count(front, 1));
+                    const std::size_t step = std::max<std::size_t>(1, (total + kMaxDots - 1) / kMaxDots);
+                    std::size_t       n = 0;
+                    for (std::size_t i = 0; i < screen.size(); ++i) {
+                        if (front[i] && n++ % step == 0) {
+                            points.push_back(screen[i]);
+                        }
+                    }
+                }
+
                 auto centerOf = [&](const std::string& a_bone) -> std::optional<RE::NiPoint3> {
                     for (const auto& [name, center] : highlight.boneCenters) {
                         const bool same = name.size() == a_bone.size() &&
@@ -153,13 +180,12 @@ namespace Overlay
                     if (!ToScreen(camera, pos, m.x, m.y)) {
                         continue;
                     }
-                    if (axes && t.hasFrame) {
-                        auto* frameNode = root->GetObjectByName(t.frameBone);
-                        if (frameNode) {
+                    if (request.axes && t.hasFrame) {
+                        if (auto* frameNode = root->GetObjectByName(t.frameBone)) {
                             m.hasAxes = true;
                             for (int i = 0; i < 3; ++i) {
-                                auto dir = Rotate(frameNode->world.rotate, QuatAxis(t.quat, i));
-                                const auto end = pos + dir * kAxisLength;
+                                const auto dir = Rotate(frameNode->world.rotate, QuatAxis(t.quat, i));
+                                const auto end = pos + dir * (kAxisLength * t.sign);
                                 m.axisVisible[i] = ToScreen(camera, end, m.axis[i][0], m.axis[i][1]);
                             }
                         }
@@ -169,34 +195,37 @@ namespace Overlay
             }
             std::scoped_lock lock(S().mutex);
             S().markers = std::move(markers);
-            S().cloud = std::move(cloud);
+            S().points = std::move(points);
+            S().triangles = std::move(triangles);
+            S().mesh = std::move(mesh);
             S().busy = false;
         }
     }
 
-    void Want(std::shared_ptr<const PhysicsXml::File> a_file, int a_part, bool a_axes)
+    void Want(const Request& a_request)
     {
         bool schedule = false;
         {
             std::scoped_lock lock(S().mutex);
-            if (!a_file || a_part < 0) {
-                S().file.reset();
-                S().part = -1;
+            if (!a_request.file || a_request.part < 0) {
+                S().request = {};
                 S().targets.clear();
                 S().markers.clear();
-                S().cloud.clear();
+                S().points.clear();
+                S().triangles.clear();
+                S().mesh.clear();
                 return;
             }
-            if (S().file != a_file || S().part != a_part) {
-                S().file = a_file;
-                S().part = a_part;
-                S().targets = BuildTargets(*a_file, a_part);
+            if (S().request.file != a_request.file || S().request.part != a_request.part) {
+                S().targets = BuildTargets(*a_request.file, a_request.part);
                 S().markers.clear();
-                S().cloud.clear();
+                S().points.clear();
+                S().triangles.clear();
             }
-            S().axes = a_axes;
+            S().request = a_request;
             const auto now = std::chrono::steady_clock::now();
-            if (!S().busy && now - S().last > std::chrono::milliseconds(33)) {
+            // every frame, so it sticks to the skin (the lock is a safety net should a task ever get lost)
+            if (!S().busy || now - S().last > std::chrono::seconds(2)) {
                 S().busy = true;
                 S().last = now;
                 schedule = true;
@@ -218,9 +247,21 @@ namespace Overlay
         return S().markers;
     }
 
-    std::vector<Point> Cloud()
+    std::vector<Point> Points()
     {
         std::scoped_lock lock(S().mutex);
-        return S().cloud;
+        return S().points;
+    }
+
+    std::vector<Triangle> Triangles()
+    {
+        std::scoped_lock lock(S().mutex);
+        return S().triangles;
+    }
+
+    std::string MeshName()
+    {
+        std::scoped_lock lock(S().mutex);
+        return S().mesh;
     }
 }

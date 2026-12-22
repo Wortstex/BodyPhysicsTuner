@@ -16,52 +16,71 @@ namespace Tuner
             Tuning tune{};
         };
 
-        struct State
+        // everything about one physics file
+        struct Slot
         {
-            std::mutex mutex;
-
-            // what we tune
-            RE::FormID                         addonID = 0;  // the armor addon that carries the body physics
+            RE::FormID                         addonID = 0;  // the armor addon that carries the physics
             RE::FormID                         armorID = 0;  // the armor it belongs to (for equip events)
             std::string                        originalPath;
             std::shared_ptr<PhysicsXml::File>  file;
-            std::unordered_map<RE::FormID, std::string> originals;  // addon -> its untouched file
 
             // what should be on the character right now (re-applied after RaceMenu / re-equip)
             std::optional<Request> active;
             std::optional<Request> pending;
             bool                   inFlight = false;
-            bool                   discovering = false;
+            std::uint32_t          sendSeq = 0;  // identifies the change that is waiting for FSMP's answer
+            Tuning                 saved{};
 
-            Mode   mode = Mode::Player;
-            Tuning saved{};
-
-            int         lastChanged = 0;
+            int                      lastChanged = 0;
             std::vector<std::string> lastChanges;
-            double      lastApply = 0.0;
-            std::string activeFile;
-            bool        raceMenuWatch = false;   // a RaceMenu watcher loop is running
-            bool        raceMenuLive = false;    // we un-paused RaceMenu
+            double                   lastApply = 0.0;
+            std::string              activeFile;
+            bool                     tuningActive = false;
+            std::array<PhysicsXml::Drop, kPartCount> dropFile{}, dropNow{};
+            std::array<int, kPartCount>              capped{};
+            std::array<Axis3, kPartCount>            downOf{};
+
+            std::vector<Axis3> sag;            // which way is down for every spring
+            const void*        sagFile = nullptr;
+
             std::vector<BodySize::ShapeReport> shapeReports;
-            bool        shapesInspected = false;
-            bool        raceMenuWatchTick = false;
-            bool        raceMenuFixing = false;  // a re-apply is already scheduled
+            bool                               shapesInspected = false;
+
+            // the watcher: is our file still on the character?
+            int                missing = 0;      // checks in a row without an answer
+            bool               fixing = false;   // a re-apply is already scheduled
+            std::deque<double> refits;           // when we had to put our file back
+            double             restUntil = 0.0;  // another mod keeps winning: leave it alone until then
+            std::string        fight;
+
+            std::string status = "Waiting for a game to be loaded.";
+            Light       light = Light::Waiting;
+        };
+
+        struct State
+        {
+            std::mutex mutex;
+
+            Slot slots[kChannels];
+            bool discovering = false;
+            std::unordered_map<RE::FormID, std::string> originals;  // addon -> its untouched file
+
+            Mode          mode = Mode::Player;
+            std::uint32_t watch = 0;             // only the newest watcher loop keeps running
+            double        lastSearch = 0.0;
+            bool          raceMenuLive = false;  // we un-paused RaceMenu
+            std::string   softPlugin, shapePhysics;
 
             std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
             std::string cbpcStatus;
 
             BodySize::Sizes measured{};
-            BodySize::Sizes normal{};
+            BodySize::Sizes normal = Settings::DefaultNormal();
             BodySize::Scale scale{};
             bool            hasMeasured = false;
 
-            std::string status = "Waiting for a game to be loaded.";
-            Light       light = Light::Waiting;
-            bool        tuningActive = false;
-
             std::string   sessionTag;
             std::uint32_t counter = 0;
-            std::uint32_t sendSeq = 0;  // identifies the change that is waiting for FSMP's answer
         };
 
         State& S()
@@ -72,11 +91,13 @@ namespace Tuner
 
         std::atomic<bool> g_paused{ false };
 
-        void SetStatus(std::string a_text, Light a_light)
+        std::atomic<float> g_fps{ 60.0f };
+
+        void SetStatus(int a_ch, std::string a_text, Light a_light)
         {
             std::scoped_lock lock(S().mutex);
-            S().status = std::move(a_text);
-            S().light = a_light;
+            S().slots[a_ch].status = std::move(a_text);
+            S().slots[a_ch].light = a_light;
         }
 
         void RunOnMain(std::function<void()> a_fn)
@@ -117,18 +138,28 @@ namespace Tuner
             return std::filesystem::path("Data") / kGeneratedRel;
         }
 
-        void CleanGenerated(const std::string& a_keepName)
+        // removes our old temporary files, except the ones in use
+        void CleanGenerated(const std::vector<std::string>& a_keep)
         {
             std::error_code ec;
             if (!std::filesystem::exists(GeneratedDir(), ec)) {
                 return;
             }
             for (const auto& entry : std::filesystem::directory_iterator(GeneratedDir(), ec)) {
-                if (entry.path().extension() == ".xml" && entry.path().filename().string() != a_keepName) {
+                if (entry.path().extension() == ".xml" && std::ranges::find(a_keep, entry.path().filename().string()) == a_keep.end()) {
                     std::filesystem::remove(entry.path(), ec);
                 }
             }
         }
+
+        std::string SamePath(std::string a_path)
+        {
+            std::ranges::replace(a_path, '/', '\\');
+            a_path = Lower(std::move(a_path));
+            return a_path.starts_with("data\\") ? a_path.substr(5) : a_path;
+        }
+
+        constexpr int kMinBodyBones = 3;  // fewer moving body bones = not a body physics file
 
         bool RaceMenuOpen()
         {
@@ -167,7 +198,7 @@ namespace Tuner
             std::string path;
         };
 
-        void ProcessPending();
+        void ProcessPending(int a_ch);
 
         void FinishDiscover(std::vector<Found> a_found)
         {
@@ -177,6 +208,7 @@ namespace Tuner
                 std::string                       original;
                 std::shared_ptr<PhysicsXml::File> file;
                 int                               score = -1;
+                bool                              soft = false;
             };
             std::vector<Candidate> candidates;
 
@@ -203,46 +235,87 @@ namespace Tuner
             for (auto& candidate : candidates) {
                 candidate.file = PhysicsXml::Load(candidate.original);
                 candidate.score = candidate.file->error.empty() ? candidate.file->BodyBones() : -1;
-                logger::info("Physics item {:08X}: {} (score {})", candidate.found.addonID, candidate.original, candidate.score);
+                candidate.soft = candidate.score >= kMinBodyBones && PhysicsXml::IsSoftbody(*candidate.file);
+                logger::info("Physics item {:08X}: {} (score {}{})", candidate.found.addonID, candidate.original, candidate.score, candidate.soft ? ", softbody" : "");
             }
 
-            auto best = std::ranges::max_element(candidates, {}, &Candidate::score);
-            if (best == candidates.end()) {
-                SetStatus("No body physics found on your character. Turn on your body's SMP physics (for 3BA: its physics toggle), then press Rescan.", Light::Problem);
-                std::scoped_lock lock(S().mutex);
-                S().discovering = false;
-                return;
-            }
-            if (best->score < 0) {
-                SetStatus(best->file->error, Light::Problem);
-            } else if (best->score == 0) {
-                SetStatus(std::format("Found {}, but it has no breast/butt/belly bones. Is the body's SMP physics turned on?", FileName(best->original)), Light::Problem);
+            const Candidate* best[kChannels]{};
+            const Candidate* any = nullptr;
+            for (const auto& c : candidates) {
+                auto& slot = best[c.soft ? kSoftbody : kBody];
+                if (c.score >= kMinBodyBones && (!slot || c.score > slot->score)) {
+                    slot = &c;
+                }
+                if (!any || c.score > any->score) {
+                    any = &c;
+                }
             }
 
-            const bool usable = best->score > 0;
             {
                 std::scoped_lock lock(S().mutex);
                 S().discovering = false;
-                if (usable) {
-                    S().addonID = best->found.addonID;
-                    S().armorID = best->found.armorID;
-                    S().originalPath = best->original;
-                    S().file = best->file;
-                    S().status = std::format("Found your body physics: {}", FileName(best->original));
-                    S().light = Light::Good;
+                S().lastSearch = NowSeconds();
+                for (int ch = 0; ch < kChannels; ++ch) {
+                    auto& slot = S().slots[ch];
+                    slot.missing = 0;
+                    if (const auto* c = best[ch]) {
+                        if (slot.file && slot.addonID == c->found.addonID && SamePath(slot.originalPath) == SamePath(c->original)) {
+                            continue;  // nothing new
+                        }
+                        if (slot.active && !slot.active->original && !slot.pending) {
+                            slot.pending = slot.active;  // a new item or file: put your tuning on it
+                        }
+                        slot.addonID = c->found.addonID;
+                        slot.armorID = c->found.armorID;
+                        slot.originalPath = c->original;
+                        slot.file = c->file;
+                        slot.shapesInspected = false;
+                        slot.dropFile = PhysicsXml::Generate(*c->file, Tuning{}).drop;
+                        slot.dropNow = slot.dropFile;
+                        slot.status = std::format("Found {}: {}", ch == kSoftbody ? "SOFTBODY's physics" : "your body physics", FileName(c->original));
+                        slot.light = Light::Good;
+                        continue;
+                    }
+                    slot.file.reset();
+                    slot.addonID = slot.armorID = 0;
+                    slot.originalPath.clear();
+                    slot.tuningActive = false;
+                    if (ch == kSoftbody) {
+                        slot.status = "SOFTBODY's physics isn't on your character right now.";
+                        slot.light = Light::Waiting;
+                    } else if (best[kSoftbody]) {
+                        slot.status = "Your body runs on SOFTBODY: tune it in the SOFTBODY tab.";
+                        slot.light = Light::Good;
+                    } else if (!any) {
+                        slot.status = "No body physics found on your character. Turn on your body's SMP physics (for 3BA: its physics toggle). It's found by itself, or press Rescan.";
+                        slot.light = Light::Problem;
+                    } else if (any->score < 0) {
+                        slot.status = any->file->error;
+                        slot.light = Light::Problem;
+                    } else {
+                        // a hair, clothing or collision-helper file with a stray body bone is not your body physics
+                        slot.status = std::format("Your body's SMP physics isn't on. The only physics found is {} ({} body bones) - that's hair, "
+                                                  "clothing or a helper, not your body. Turn your body's SMP on (3BA: its physics item or MCM toggle).",
+                            FileName(any->original), any->score);
+                        slot.light = Light::Problem;
+                    }
                 }
             }
-            if (usable) {
-                RunOnMain(ProcessPending);  // carry on with whatever the menu asked for
+            for (int ch = 0; ch < kChannels; ++ch) {
+                if (best[ch]) {
+                    RunOnMain([ch] { ProcessPending(ch); });  // carry on with whatever the menu asked for
+                }
             }
         }
 
-        void Discover(int a_attempt = 0)
+        void Discover(int a_attempt = 0, bool a_quiet = false)
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (GamePaused() || !player || !player->Get3D()) {
-                SetStatus("Waiting for your character to load...", Light::Waiting);
-                if (a_attempt < 10) {
+                if (!a_quiet) {
+                    SetStatus(kBody, "Waiting for your character to load...", Light::Waiting);
+                }
+                if (a_attempt < 10 && !a_quiet) {
                     RunLater(2000, [a_attempt] { Discover(a_attempt + 1); });
                 }
                 return;
@@ -254,7 +327,9 @@ namespace Tuner
                 }
                 S().discovering = true;
             }
-            SetStatus("Looking for your body physics...", Light::Busy);
+            if (!a_quiet) {
+                SetStatus(kBody, "Looking for your body physics...", Light::Busy);
+            }
 
             std::vector<std::pair<RE::TESObjectARMO*, RE::TESObjectARMA*>> addons;
             std::vector<RE::TESObjectARMO*> armors;
@@ -323,30 +398,90 @@ namespace Tuner
         // Applying
         // ------------------------------------------------------------------
 
-        void Finish()
+        void Finish(int a_ch)
         {
             bool again = false;
             {
                 std::scoped_lock lock(S().mutex);
-                S().inFlight = false;
-                again = S().pending.has_value();
+                S().slots[a_ch].inFlight = false;
+                again = S().slots[a_ch].pending.has_value();
             }
             if (again) {
-                RunOnMain(ProcessPending);
+                RunOnMain([a_ch] { ProcessPending(a_ch); });
             }
         }
 
-        void Send(Request a_request, int a_attempt)
+        // Works out how the file must look for this request and writes it. Returns false if it couldn't be written.
+        bool WriteFile(int a_ch, RE::Actor* a_player, const PhysicsXml::File& a_file, const Tuning& a_tune, RE::FormID a_addon, const std::string& a_name)
+        {
+            std::error_code ec;
+            std::filesystem::create_directories(GeneratedDir(), ec);
+
+            // real size: measure the body as it is right now (after BodySlide, RaceMenu, weight)
+            const auto measured = BodySize::Measure(a_player, a_file, a_addon);
+            // which way is down (kept from the last time you stood upright)
+            auto sag = BodySize::SagDirections(a_player, a_file);
+
+            BodySize::Scale scale;
+            PhysicsXml::Env env;
+            env.capPerMass = CapPerMass();
+            {
+                std::scoped_lock lock(S().mutex);
+                auto& slot = S().slots[a_ch];
+                for (int i = 0; i < kPartCount; ++i) {
+                    if (measured[i] > 0.0) {
+                        S().measured[i] = measured[i];
+                        S().hasMeasured = true;
+                        if (S().normal[i] <= 0.0) {
+                            S().normal[i] = measured[i];  // no real-life number for this part: your current shape is "normal"
+                        }
+                    }
+                }
+                scale = BodySize::ComputeScale(S().measured, S().normal, a_tune.size);
+                S().scale = scale;
+                if (!sag.empty()) {
+                    slot.sag = std::move(sag);
+                    slot.sagFile = &a_file;
+                } else if (slot.sagFile != &a_file) {
+                    slot.sag.clear();
+                }
+                env.sag = slot.sag;
+                slot.downOf.fill(kZero3);
+                for (std::size_t i = 0; i < env.sag.size() && i < a_file.springs.size(); ++i) {
+                    auto& down = slot.downOf[static_cast<int>(a_file.springs[i].part)];
+                    if (down == kZero3) {
+                        down = env.sag[i];
+                    }
+                }
+            }
+            const auto generated = PhysicsXml::Generate(a_file, a_tune, &scale.mass, &scale.room, &env);
+            const auto original = PhysicsXml::Generate(a_file, Tuning{}, nullptr, nullptr, &env);
+            {
+                std::scoped_lock lock(S().mutex);
+                auto& slot = S().slots[a_ch];
+                slot.lastChanged = generated.changedValues;
+                slot.lastChanges = generated.changes;
+                slot.dropNow = generated.drop;
+                slot.dropFile = original.drop;
+                slot.capped = generated.capped;
+            }
+            std::ofstream out(GeneratedDir() / a_name, std::ios::binary | std::ios::trunc);
+            out << generated.xml;
+            return static_cast<bool>(out);
+        }
+
+        void Send(int a_ch, Request a_request, int a_attempt)
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (GamePaused() || !player || !player->Get3D()) {
                 std::scoped_lock lock(S().mutex);
-                if (!S().pending) {
-                    S().pending = a_request;
+                auto& slot = S().slots[a_ch];
+                if (!slot.pending) {
+                    slot.pending = a_request;
                 }
-                S().inFlight = false;
-                S().status = GamePaused() ? "Paused while RaceMenu / loading is open. It continues when you close it." : "Waiting for your character to load...";
-                S().light = Light::Waiting;
+                slot.inFlight = false;
+                slot.status = GamePaused() ? "Paused while RaceMenu / loading is open. It continues when you close it." : "Waiting for your character to load...";
+                slot.light = Light::Waiting;
                 return;
             }
 
@@ -355,27 +490,29 @@ namespace Tuner
             std::string originalPath;
             {
                 std::scoped_lock lock(S().mutex);
-                file = S().file;
-                addonID = S().addonID;
-                originalPath = S().originalPath;
+                file = S().slots[a_ch].file;
+                addonID = S().slots[a_ch].addonID;
+                originalPath = S().slots[a_ch].originalPath;
             }
 
             if (!file || addonID == 0) {
                 {
                     std::scoped_lock lock(S().mutex);
-                    if (!S().pending) {
-                        S().pending = a_request;  // picked up again once the file is found
+                    if (!S().slots[a_ch].pending) {
+                        S().slots[a_ch].pending = a_request;  // picked up again once the file is found
                     }
-                    S().inFlight = false;
+                    S().slots[a_ch].inFlight = false;
                 }
-                Discover();
+                if (a_ch == kBody) {
+                    Discover();
+                }
                 return;
             }
 
             auto* addon = RE::TESForm::LookupByID<RE::TESObjectARMA>(addonID);
             if (!addon) {
-                SetStatus("The physics item is gone. Press Rescan.", Light::Problem);
-                Finish();
+                SetStatus(a_ch, "The physics item is gone. Press Rescan.", Light::Problem);
+                Finish(a_ch);
                 return;
             }
 
@@ -383,6 +520,8 @@ namespace Tuner
             std::string keepName;
             if (a_request.original) {
                 newPath = originalPath;
+                std::scoped_lock lock(S().mutex);
+                S().slots[a_ch].dropNow = S().slots[a_ch].dropFile;
             } else {
                 std::uint32_t number = 0;
                 std::string   tag;
@@ -391,135 +530,141 @@ namespace Tuner
                     number = ++S().counter;
                     tag = S().sessionTag;
                 }
-                auto stem = std::filesystem::path(FileName(originalPath)).stem().string();
+                auto stem = std::filesystem::path(FileName(originalPath)).stem().string().substr(0, 40);
                 std::ranges::replace_if(stem, [](unsigned char c) { return !std::isalnum(c) && c != '-' && c != '_'; }, '_');
                 keepName = std::format("{}_{}_{}.xml", stem, tag, number);
                 newPath = std::format("{}\\{}", kGeneratedRel, keepName);
-
-                std::error_code ec;
-                std::filesystem::create_directories(GeneratedDir(), ec);
-                // real size: measure the body as it is right now (after BodySlide, RaceMenu, weight)
-                const auto measured = BodySize::Measure(player, *file);
-                BodySize::Scale scale;
-                {
-                    std::scoped_lock lock(S().mutex);
-                    for (int i = 0; i < kPartCount; ++i) {
-                        if (S().normal[i] <= 0.0 && measured[i] > 0.0) {
-                            S().normal[i] = measured[i];  // first time: your current shape is "normal"
-                        }
-                    }
-                    S().measured = measured;
-                    S().hasMeasured = true;
-                    scale = BodySize::ComputeScale(measured, S().normal, a_request.tune.size);
-                    S().scale = scale;
-                }
-                const auto generated = PhysicsXml::Generate(*file, a_request.tune, &scale.mass, &scale.room);
-                {
-                    std::scoped_lock lock(S().mutex);
-                    S().lastChanged = generated.changedValues;
-                    S().lastChanges = generated.changes;
-                }
-                std::ofstream out(GeneratedDir() / keepName, std::ios::binary | std::ios::trunc);
-                out << generated.xml;
-                if (!out) {
-                    SetStatus("Couldn't write the tuned file (is the Data folder read-only?).", Light::Problem);
-                    Finish();
+                if (!WriteFile(a_ch, player, *file, a_request.tune, addonID, keepName)) {
+                    SetStatus(a_ch, "Couldn't write the tuned file (is the Data folder read-only?).", Light::Problem);
+                    Finish(a_ch);
                     return;
                 }
             }
 
-            SetStatus("Applying...", Light::Busy);
+            SetStatus(a_ch, "Applying...", Light::Busy);
             std::uint32_t seq = 0;
             {
                 std::scoped_lock lock(S().mutex);
-                seq = ++S().sendSeq;
+                seq = ++S().slots[a_ch].sendSeq;
             }
-            auto isCurrent = [seq] {
+            auto isCurrent = [seq, a_ch] {
                 std::scoped_lock lock(S().mutex);
-                return S().sendSeq == seq;
+                return S().slots[a_ch].sendSeq == seq;
             };
-            RunLater(8000, [seq] {
+            RunLater(8000, [seq, a_ch] {
                 bool stuck = false;
                 {
                     std::scoped_lock lock(S().mutex);
-                    stuck = S().sendSeq == seq && S().inFlight;
+                    auto& slot = S().slots[a_ch];
+                    stuck = slot.sendSeq == seq && slot.inFlight;
                     if (stuck) {
-                        ++S().sendSeq;  // ignore a late answer
+                        ++slot.sendSeq;  // ignore a late answer
                     }
                 }
                 if (stuck) {
-                    SetStatus("FSMP didn't answer. Try again, or press Rescan.", Light::Problem);
-                    Finish();
+                    SetStatus(a_ch, "FSMP didn't answer. Try again, or press Rescan.", Light::Problem);
+                    Finish(a_ch);
                 }
             });
-            const bool sent = DynamicHDT::ReloadPhysicsFile(player, addon, newPath, [a_request, a_attempt, newPath, keepName, isCurrent](bool a_success) {
+            const bool sent = DynamicHDT::ReloadPhysicsFile(player, addon, newPath, [a_ch, a_request, a_attempt, newPath, isCurrent](bool a_success) {
                 if (!isCurrent()) {
                     return;  // the watchdog already gave up on this one
                 }
                 if (a_success) {
+                    std::vector<std::string> keep;
                     {
                         std::scoped_lock lock(S().mutex);
-                        S().tuningActive = !a_request.original;
-                        S().activeFile = newPath;
-                        S().lastApply = NowSeconds();
-                        S().status = a_request.original ? "Showing the original physics." : "Your tuning is on your character.";
-                        S().light = Light::Good;
+                        auto& slot = S().slots[a_ch];
+                        slot.tuningActive = !a_request.original;
+                        slot.activeFile = newPath;
+                        slot.lastApply = NowSeconds();
+                        slot.status = a_request.original ? "Showing the original physics." : "Your tuning is on your character.";
+                        slot.light = Light::Good;
+                        for (const auto& other : S().slots) {
+                            keep.push_back(FileName(other.activeFile));
+                        }
                     }
-                    CleanGenerated(keepName);
-                    logger::info("Switched body physics to {}", newPath);
-                    Finish();
+                    CleanGenerated(keep);
+                    logger::info("Switched {} physics to {}", a_ch == kSoftbody ? "softbody" : "body", newPath);
+                    Finish(a_ch);
                 } else if (a_attempt < kMaxRetries) {
-                    SetStatus("The physics item isn't ready yet, trying again...", Light::Busy);
-                    RunLater(1500, [a_request, a_attempt] { Send(a_request, a_attempt + 1); });
+                    SetStatus(a_ch, "The physics item isn't ready yet, trying again...", Light::Busy);
+                    RunLater(1500, [a_ch, a_request, a_attempt, isCurrent] {
+                        if (isCurrent()) {
+                            Send(a_ch, a_request, a_attempt + 1);
+                        }
+                    });
                 } else {
-                    SetStatus("FSMP didn't accept the change. Try Rescan, or check that the body's SMP physics is on.", Light::Problem);
+                    SetStatus(a_ch, "FSMP didn't accept the change. Try Rescan, or check that the body's SMP physics is on.", Light::Problem);
                     logger::warn("ReloadPhysicsFile failed for {}", newPath);
-                    Finish();
+                    Finish(a_ch);
                 }
             });
             if (!sent) {
-                SetStatus("Couldn't reach FSMP's DynamicHDT functions. Is FSMP (Faster HDT-SMP) installed?", Light::Problem);
-                Finish();
+                SetStatus(a_ch, "Couldn't reach FSMP's DynamicHDT functions. Is FSMP (Faster HDT-SMP) installed?", Light::Problem);
+                Finish(a_ch);
             }
         }
 
-        void ProcessPending()
+        void ProcessPending(int a_ch)
         {
             std::optional<Request> request;
             {
                 std::scoped_lock lock(S().mutex);
-                if (S().inFlight || !S().pending) {
+                auto& slot = S().slots[a_ch];
+                if (slot.inFlight || !slot.pending) {
                     return;
                 }
-                request = std::move(S().pending);
-                S().pending.reset();
-                S().inFlight = true;
+                if (a_ch == kSoftbody && !slot.file) {
+                    return;  // waits until SOFTBODY's physics shows up
+                }
+                request = std::move(slot.pending);
+                slot.pending.reset();
+                slot.inFlight = true;
             }
-            Send(*request, 0);
+            Send(a_ch, *request, 0);
         }
 
-        void Queue(Request a_request, bool a_remember)
+        void Queue(int a_ch, Request a_request, bool a_remember)
         {
             {
                 std::scoped_lock lock(S().mutex);
-                S().pending = a_request;
-                if (a_remember) {
-                    S().active = a_request;
+                auto& slot = S().slots[a_ch];
+                slot.pending = a_request;
+                if (a_remember) {  // you asked for it: start fresh with the watcher
+                    slot.active = a_request;
+                    slot.refits.clear();
+                    slot.restUntil = 0.0;
+                    slot.fight.clear();
                 }
             }
-            RunOnMain(ProcessPending);
+            RunOnMain([a_ch] { ProcessPending(a_ch); });
         }
 
         // Put back whatever should be active (after RaceMenu, re-equip, loading).
-        void Restore()
+        void Restore(int a_ch)
         {
             std::optional<Request> active;
             {
                 std::scoped_lock lock(S().mutex);
-                active = S().active;
+                S().slots[a_ch].fixing = false;
+                active = S().slots[a_ch].active;
             }
             if (active && !active->original) {
-                Queue(*active, false);
+                Queue(a_ch, *active, false);
+            }
+        }
+
+        void RestoreAll()
+        {
+            for (int ch = 0; ch < kChannels; ++ch) {
+                {
+                    std::scoped_lock lock(S().mutex);
+                    S().slots[ch].refits.clear();
+                    S().slots[ch].restUntil = 0.0;
+                    S().slots[ch].fight.clear();
+                }
+                Restore(ch);
             }
         }
 
@@ -546,72 +691,124 @@ namespace Tuner
             logger::info("RaceMenu un-paused so physics can run");
         }
 
-        // While RaceMenu is open (and you chose to keep the tuning on): every second, check whether
-        // RaceMenu's rebuild reset the physics file. If so, wait your delay so everything settles, then put it back.
-        void RaceMenuWatch()
+        // ------------------------------------------------------------------
+        // The watcher: is our file still on the character, and which file does the body use now?
+        // Every 3 seconds (every second in RaceMenu). It only asks FSMP one question, so it costs nothing.
+        // ------------------------------------------------------------------
+        constexpr std::size_t kMaxRefits = 4;        // put our file back at most this often...
+        constexpr double      kRefitWindow = 40.0;   // ...within this many seconds
+        constexpr double      kRest = 60.0;          // then leave it alone for this long
+
+        void OnCurrentFile(int a_ch, RE::FormID a_addon, const std::string& a_path)
         {
-            if (!RaceMenuOpen() || !Settings::Get().raceMenuKeep) {
-                std::scoped_lock lock(S().mutex);
-                S().raceMenuWatch = false;
-                return;
-            }
-            RE::FormID  addonID = 0;
-            std::string active;
-            bool        tuned = false;
+            bool        search = false;
+            bool        refit = false;
+            std::string adopt;
             {
                 std::scoped_lock lock(S().mutex);
-                if (S().raceMenuWatch && !S().raceMenuWatchTick) {
-                    return;  // another loop is already running
+                auto& slot = S().slots[a_ch];
+                if (slot.addonID != a_addon || !slot.file || slot.inFlight || slot.pending || slot.fixing) {
+                    return;
                 }
-                S().raceMenuWatch = true;
-                S().raceMenuWatchTick = false;
-                addonID = S().addonID;
-                active = S().activeFile;
-                tuned = S().active && !S().active->original;
-            }
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            auto* addon = addonID ? RE::TESForm::LookupByID<RE::TESObjectARMA>(addonID) : nullptr;
-            auto  again = [] {
-                RunLater(1000, [] {
-                    {
-                        std::scoped_lock lock(S().mutex);
-                        S().raceMenuWatchTick = true;
+                if (a_path.empty()) {
+                    // taken off, or the body is being rebuilt right now
+                    if (++slot.missing >= 3) {
+                        slot.missing = 0;
+                        search = true;
                     }
-                    RaceMenuWatch();
-                });
-            };
-            if (!tuned || !player || !addon || !player->Get3D()) {
-                again();
+                } else {
+                    slot.missing = 0;
+                    if (!IsOurFile(a_path)) {
+                        if (SamePath(a_path) != SamePath(slot.originalPath)) {
+                            adopt = a_path;  // another mod picked a different file: that's the new base
+                        }
+                        refit = slot.active && !slot.active->original;
+                    }
+                }
+            }
+            if (!adopt.empty()) {
+                logger::info("The {} physics file is now {}", a_ch == kSoftbody ? "softbody" : "body", adopt);
+                auto file = PhysicsXml::Load(adopt);
+                const bool fits = file->error.empty() && file->BodyBones() >= kMinBodyBones && PhysicsXml::IsSoftbody(*file) == (a_ch == kSoftbody);
+                std::scoped_lock lock(S().mutex);
+                S().originals[a_addon] = adopt;
+                if (fits) {
+                    auto& slot = S().slots[a_ch];
+                    slot.originalPath = adopt;
+                    slot.file = file;
+                    slot.shapesInspected = false;
+                    slot.tuningActive = false;
+                } else {
+                    search = true;  // something else entirely (e.g. switched to SOFTBODY): look again
+                    refit = false;
+                }
+            }
+            if (refit) {
+                std::scoped_lock lock(S().mutex);
+                auto&      slot = S().slots[a_ch];
+                const auto now = NowSeconds();
+                while (!slot.refits.empty() && now - slot.refits.front() > kRefitWindow) {
+                    slot.refits.pop_front();
+                }
+                if (now < slot.restUntil) {
+                    refit = false;
+                } else if (slot.refits.size() >= kMaxRefits) {
+                    // every reload restarts the physics, so an endless tug of war would look like broken physics
+                    refit = false;
+                    slot.refits.clear();
+                    slot.restUntil = now + kRest;
+                    slot.fight = a_path;
+                    slot.tuningActive = false;
+                    slot.status = std::format("Something keeps switching your physics back to {}. Your tuning rests for a minute so the physics isn't "
+                                              "restarted all the time. (In RaceMenu this is normal while you drag sliders.)", FileName(a_path));
+                    slot.light = Light::Problem;
+                    logger::warn("Re-applied {} times in {:.0f} s, something keeps setting {}. Resting for {:.0f} s.", kMaxRefits, kRefitWindow, a_path, kRest);
+                } else {
+                    slot.refits.push_back(now);
+                    slot.fixing = true;
+                    logger::info("The physics file was reset to {}, putting the tuning back", a_path);
+                }
+            }
+            if (refit) {
+                RunLater(RaceMenuOpen() ? DelayMs() : 700, [a_ch] { Restore(a_ch); });
+            }
+            if (search) {
+                Discover(0, true);
+            }
+        }
+
+        void Watch(std::uint32_t a_id)
+        {
+            RE::FormID addons[kChannels]{};
+            bool       search = false;
+            {
+                std::scoped_lock lock(S().mutex);
+                if (S().watch != a_id) {
+                    return;  // a newer loop took over
+                }
+                for (int ch = 0; ch < kChannels; ++ch) {
+                    addons[ch] = S().slots[ch].file ? S().slots[ch].addonID : 0;
+                }
+                // nothing found, or SOFTBODY is installed but not on you: look again now and then (you may switch it on)
+                const bool wanting = (!addons[kBody] && !addons[kSoftbody]) || (!S().softPlugin.empty() && !addons[kSoftbody]);
+                search = wanting && !S().discovering && NowSeconds() - S().lastSearch > 15.0;
+            }
+            RunLater(RaceMenuOpen() ? 1000 : 3000, [a_id] { Watch(a_id); });
+
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (GamePaused() || !player || !player->Get3D()) {
                 return;
             }
-            const bool sent = DynamicHDT::QueryCurrentPhysicsFile(player, addon, [active, again](std::string a_path) {
-                auto norm = [](std::string p) {
-                    std::ranges::replace(p, '/', '\\');
-                    std::ranges::transform(p, p.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                    return p;
-                };
-                bool reset = norm(a_path) != norm(active);
-                if (reset) {
-                    std::scoped_lock lock(S().mutex);
-                    if (S().raceMenuFixing) {
-                        reset = false;
-                    } else {
-                        S().raceMenuFixing = true;
-                    }
-                }
-                if (reset) {
-                    RunLater(DelayMs(), [] {
-                        {
-                            std::scoped_lock lock(S().mutex);
-                            S().raceMenuFixing = false;
-                        }
-                        Restore();
+            for (int ch = 0; ch < kChannels; ++ch) {
+                auto* addon = addons[ch] ? RE::TESForm::LookupByID<RE::TESObjectARMA>(addons[ch]) : nullptr;
+                if (addon) {
+                    DynamicHDT::QueryCurrentPhysicsFile(player, addon, [ch, id = addons[ch]](std::string a_path) {
+                        RunOnMain([ch, id, path = std::move(a_path)] { OnCurrentFile(ch, id, path); });
                     });
                 }
-                again();
-            });
-            if (!sent) {
-                again();
+            }
+            if (search) {
+                Discover(0, true);
             }
         }
 
@@ -636,8 +833,6 @@ namespace Tuner
                     const bool keep = Settings::Get().raceMenuKeep;
                     g_paused = a_event->opening && !keep;
                     if (a_event->opening && keep) {
-                        // let RaceMenu and other mods finish building the character, then watch for resets
-                        RunLater(DelayMs(), RaceMenuWatch);
                         if (Settings::Get().raceMenuLive) {
                             // RaceMenu pauses the game, and FSMP stops all physics while the game is paused.
                             // Un-pause it (like SkyrimSouls does for other menus), one frame later so the pause is counted first.
@@ -650,7 +845,7 @@ namespace Tuner
                     }
                     if (!a_event->opening) {
                         // RaceMenu rebuilds your character, which resets the physics file. Put the tuning back.
-                        RunLater(DelayMs(), Restore);
+                        RunLater(DelayMs(), RestoreAll);
                     }
                 }
                 return RE::BSEventNotifyControl::kContinue;
@@ -664,14 +859,16 @@ namespace Tuner
                 if (a_event->actor.get() != RE::PlayerCharacter::GetSingleton()) {
                     return RE::BSEventNotifyControl::kContinue;
                 }
-                RE::FormID armorID = 0;
-                {
-                    std::scoped_lock lock(S().mutex);
-                    armorID = S().armorID;
-                }
-                if (armorID != 0 && a_event->baseObject == armorID) {
-                    // the physics item was put on again, which resets its physics file
-                    RunLater(1500, Restore);
+                for (int ch = 0; ch < kChannels; ++ch) {
+                    RE::FormID armorID = 0;
+                    {
+                        std::scoped_lock lock(S().mutex);
+                        armorID = S().slots[ch].armorID;
+                    }
+                    if (armorID != 0 && a_event->baseObject == armorID) {
+                        // the physics item was put on again, which resets its physics file
+                        RunLater(1500, [ch] { Restore(ch); });
+                    }
                 }
                 return RE::BSEventNotifyControl::kContinue;
             }
@@ -685,8 +882,25 @@ namespace Tuner
             const auto now = std::chrono::system_clock::now().time_since_epoch();
             S().sessionTag = std::format("{:x}", std::chrono::duration_cast<std::chrono::seconds>(now).count() & 0xFFFFFF);
             S().mode = Settings::Get().mode;
-            S().saved = Settings::Get().saved;
+            S().slots[kBody].saved = Settings::Get().saved;
+            S().slots[kSoftbody].saved = Settings::Get().softbody;
             S().normal = Settings::Get().sizeNormal;
+            // which related mods are in the load order
+            if (auto* data = RE::TESDataHandler::GetSingleton()) {
+                for (auto* mod : data->files) {
+                    const std::string name = mod ? std::string(mod->fileName) : std::string();
+                    if (name.empty() || (!data->LookupLoadedModByName(name) && !data->LookupLoadedLightModByName(name))) {
+                        continue;
+                    }
+                    const auto lower = Lower(name);
+                    if (S().softPlugin.empty() && (lower.find("softbody") != std::string::npos || lower.starts_with("hdt smp object"))) {
+                        S().softPlugin = name;
+                    }
+                    if (lower.find("shapephysics") != std::string::npos || lower.find("shape physics") != std::string::npos) {
+                        S().shapePhysics = name;
+                    }
+                }
+            }
         }
         CleanGenerated({});
         {
@@ -706,71 +920,81 @@ namespace Tuner
 
     void OnGameLoaded()
     {
+        std::uint32_t watch = 0;
         {
             std::scoped_lock lock(S().mutex);
-            S().file.reset();
-            S().addonID = 0;
-            S().armorID = 0;
-            S().originalPath.clear();
-            S().pending.reset();
-            S().tuningActive = false;
-            S().active.reset();
-            if (S().mode == Mode::Player) {
-                if (S().saved != Tuning{}) {
-                    S().active = Request{ false, S().saved };
+            for (auto& slot : S().slots) {
+                const auto saved = slot.saved;
+                const auto seq = slot.sendSeq + 1;  // answers from before the load don't count
+                slot = Slot{};
+                slot.saved = saved;
+                slot.sendSeq = seq;
+                if (S().mode == Mode::Player && saved != Tuning{}) {
+                    slot.active = Request{ false, saved };
+                    slot.pending = slot.active;
+                }
+                slot.status = "Waiting for your character to load...";
+            }
+            S().discovering = false;
+            S().hasMeasured = false;
+            S().measured = {};
+            watch = ++S().watch;
+        }
+        // give the body and FSMP a moment to build their physics
+        RunLater(4000, [] { Discover(); });
+        RunLater(12000, [watch] { Watch(watch); });
+    }
+
+    namespace
+    {
+        void FillView(View& a_out, const Slot& a_slot)
+        {
+            a_out.status = a_slot.status;
+            a_out.light = a_slot.light;
+            a_out.sourcePath = a_slot.originalPath;
+            a_out.sourceFile = FileName(a_slot.originalPath);
+            a_out.file = a_slot.file;
+            a_out.addonID = a_slot.addonID;
+            a_out.tuningActive = a_slot.tuningActive;
+            a_out.lastChangedValues = a_slot.lastChanged;
+            a_out.lastChanges = a_slot.lastChanges;
+            a_out.lastApplySeconds = a_slot.lastApply;
+            a_out.activeFile = a_slot.activeFile;
+            a_out.dropFile = a_slot.dropFile;
+            a_out.dropNow = a_slot.dropNow;
+            a_out.capped = a_slot.capped;
+            a_out.downOf = a_slot.downOf;
+            a_out.fight = a_slot.fight;
+            a_out.shapeReports = a_slot.shapeReports;
+            a_out.shapesInspected = a_slot.shapesInspected;
+            auto* addon = a_slot.addonID ? RE::TESForm::LookupByID<RE::TESObjectARMA>(a_slot.addonID) : nullptr;
+            if (addon) {
+                auto* player = RE::PlayerCharacter::GetSingleton();
+                auto* base = player ? player->GetActorBase() : nullptr;
+                const int sex = base && base->GetSex() == RE::SEX::kFemale ? 1 : 0;
+                const char* model = addon->bipedModels[sex].GetModel();
+                if (!model || !*model) {
+                    model = addon->bipedModels[1 - sex].GetModel();
+                }
+                a_out.physicsModel = model ? model : "";
+                if (auto* armor = a_slot.armorID ? RE::TESForm::LookupByID<RE::TESObjectARMO>(a_slot.armorID) : nullptr) {
+                    a_out.physicsItem = armor->GetName() && *armor->GetName() ? armor->GetName() : std::format("{:08X}", a_slot.armorID);
                 }
             }
-            S().status = "Waiting for your character to load...";
-            S().light = Light::Waiting;
         }
-
-        // give the body and FSMP a moment to build their physics
-        RunLater(4000, [] {
-            std::optional<Request> active;
-            {
-                std::scoped_lock lock(S().mutex);
-                active = S().active;
-            }
-            if (active) {
-                Queue(*active, false);
-            } else {
-                Discover();
-            }
-        });
     }
 
     Snapshot GetSnapshot()
     {
         std::scoped_lock lock(S().mutex);
         Snapshot snap;
-        snap.status = S().status;
-        snap.light = S().light;
-        snap.sourcePath = S().originalPath;
-        snap.sourceFile = FileName(S().originalPath);
-        snap.file = S().file;
+        FillView(snap, S().slots[kBody]);
+        FillView(snap.soft, S().slots[kSoftbody]);
+        snap.softPlugin = S().softPlugin;
+        snap.shapePhysics = S().shapePhysics;
         snap.paused = g_paused.load();
-        snap.tuningActive = S().tuningActive;
-        snap.lastChangedValues = S().lastChanged;
-        snap.lastChanges = S().lastChanges;
-        snap.lastApplySeconds = S().lastApply;
         snap.raceMenuOpen = RaceMenuOpen();
         snap.raceMenuLive = S().raceMenuLive;
-        snap.shapeReports = S().shapeReports;
-        if (auto* addon = S().addonID ? RE::TESForm::LookupByID<RE::TESObjectARMA>(S().addonID) : nullptr) {
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            auto* base = player ? player->GetActorBase() : nullptr;
-            const int sex = base && base->GetSex() == RE::SEX::kFemale ? 1 : 0;
-            const char* model = addon->bipedModels[sex].GetModel();
-            if (!model || !*model) {
-                model = addon->bipedModels[1 - sex].GetModel();
-            }
-            snap.physicsModel = model ? model : "";
-            if (auto* armor = S().armorID ? RE::TESForm::LookupByID<RE::TESObjectARMO>(S().armorID) : nullptr) {
-                snap.physicsItem = armor->GetName() && *armor->GetName() ? armor->GetName() : std::format("{:08X}", S().armorID);
-            }
-        }
-        snap.shapesInspected = S().shapesInspected;
-        snap.activeFile = S().activeFile;
         snap.cbpcFiles = S().cbpcFiles;
         snap.cbpcStatus = S().cbpcStatus;
         snap.measured = S().measured;
@@ -780,28 +1004,52 @@ namespace Tuner
         return snap;
     }
 
-    void Apply(const Tuning& a_tuning)
+    void ReportFps(float a_fps)
     {
-        Queue(Request{ false, a_tuning }, true);
+        // smoothed, so one hiccup doesn't change your physics
+        if (a_fps > 1.0f) {
+            g_fps = g_fps.load() * 0.98f + a_fps * 0.02f;
+        }
+    }
+
+    float CapPerMass()
+    {
+        // FSMP calculates once per frame, but never less than 60 times per second
+        const float steps = std::round(std::clamp(g_fps.load(), 60.0f, 240.0f) / 10.0f) * 10.0f;
+        return steps * steps / 16.0f;
+    }
+
+    void Apply(const Tuning& a_tuning, Channel a_channel)
+    {
+        Queue(a_channel, Request{ false, a_tuning }, true);
+    }
+
+    void ApplyBoth(const Tuning& a_body, const Tuning& a_soft)
+    {
+        Apply(a_body, kBody);
+        Apply(a_soft, kSoftbody);
     }
 
     void ShowOriginal()
     {
-        Queue(Request{ true, {} }, true);
+        Queue(kBody, Request{ true, {} }, true);
+        Queue(kSoftbody, Request{ true, {} }, true);
     }
 
     void Rescan()
     {
         {
             std::scoped_lock lock(S().mutex);
-            S().file.reset();
-            S().addonID = 0;
-            S().armorID = 0;
-        }
-        {
-            std::scoped_lock lock(S().mutex);
-            if (S().active && !S().pending) {
-                S().pending = S().active;  // re-apply after the file is found again
+            for (auto& slot : S().slots) {
+                slot.file.reset();
+                slot.addonID = 0;
+                slot.armorID = 0;
+                slot.refits.clear();
+                slot.restUntil = 0.0;
+                slot.fight.clear();
+                if (slot.active && !slot.pending) {
+                    slot.pending = slot.active;  // re-apply after the file is found again
+                }
             }
         }
         RunOnMain([] { Discover(); });
@@ -811,24 +1059,25 @@ namespace Tuner
         S().cbpcFiles.assign(cbpc.begin(), cbpc.end());
     }
 
-    void SetMode(Mode a_mode, const Tuning& a_saved)
+    void SetMode(Mode a_mode, const Tuning& a_body, const Tuning& a_soft)
     {
         {
             std::scoped_lock lock(S().mutex);
             S().mode = a_mode;
-            S().saved = a_saved;
         }
+        SetSaved(a_body, a_soft);
         if (a_mode == Mode::Off) {
             ShowOriginal();
         } else {
-            Apply(a_saved);
+            ApplyBoth(a_body, a_soft);
         }
     }
 
-    void SetSaved(const Tuning& a_saved)
+    void SetSaved(const Tuning& a_body, const Tuning& a_soft)
     {
         std::scoped_lock lock(S().mutex);
-        S().saved = a_saved;
+        S().slots[kBody].saved = a_body;
+        S().slots[kSoftbody].saved = a_soft;
     }
 
     void ApplyCbpc(std::shared_ptr<const Cbpc::File> a_file, const CbpcTunes& a_tunes)
@@ -876,34 +1125,40 @@ namespace Tuner
                     }
                 }
             }
-            Restore();
+            RestoreAll();
         });
     }
 
     void MeasureAgain()
     {
         RunOnMain([] {
-            std::optional<Request> active;
-            {
-                std::scoped_lock lock(S().mutex);
-                active = S().active;
-            }
-            if (active && !active->original) {
-                Queue(*active, false);  // applying measures the body first
-                return;
-            }
-            // nothing applied: just measure for the display
             auto* player = RE::PlayerCharacter::GetSingleton();
-            std::shared_ptr<PhysicsXml::File> file;
-            {
+            for (int ch = 0; ch < kChannels; ++ch) {
+                std::shared_ptr<PhysicsXml::File> file;
+                std::optional<Request>            active;
+                RE::FormID                        addon = 0;
+                {
+                    std::scoped_lock lock(S().mutex);
+                    file = S().slots[ch].file;
+                    active = S().slots[ch].active;
+                    addon = S().slots[ch].addonID;
+                }
+                if (!player || !file) {
+                    continue;
+                }
+                if (active && !active->original) {
+                    Queue(ch, *active, false);  // applying measures the body first
+                    continue;
+                }
+                const auto measured = BodySize::Measure(player, *file, addon);
                 std::scoped_lock lock(S().mutex);
-                file = S().file;
-            }
-            if (player && file) {
-                const auto measured = BodySize::Measure(player, *file);
-                std::scoped_lock lock(S().mutex);
-                S().measured = measured;
-                S().hasMeasured = true;
+                for (int i = 0; i < kPartCount; ++i) {
+                    if (measured[i] > 0.0) {
+                        S().measured[i] = measured[i];
+                        S().hasMeasured = true;
+                    }
+                }
+                S().scale = BodySize::ComputeScale(S().measured, S().normal, S().slots[kBody].saved.size);
             }
         });
     }
@@ -920,22 +1175,24 @@ namespace Tuner
         S().normal = a_normal;
     }
 
-    void InspectShapes(std::vector<std::string> a_extraMeshes)
+    void InspectShapes(std::vector<std::string> a_extraMeshes, Channel a_channel)
     {
-        RunOnMain([extra = std::move(a_extraMeshes)] {
+        RunOnMain([extra = std::move(a_extraMeshes), a_channel] {
             std::shared_ptr<PhysicsXml::File> file;
+            RE::FormID                        addon = 0;
             {
                 std::scoped_lock lock(S().mutex);
-                file = S().file;
+                file = S().slots[a_channel].file;
+                addon = S().slots[a_channel].addonID;
             }
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!file || !player) {
                 return;
             }
-            auto reports = BodySize::InspectShapes(player, *file, extra);
+            auto reports = BodySize::InspectShapes(player, *file, extra, addon);
             std::scoped_lock lock(S().mutex);
-            S().shapeReports = std::move(reports);
-            S().shapesInspected = true;
+            S().slots[a_channel].shapeReports = std::move(reports);
+            S().slots[a_channel].shapesInspected = true;
         });
     }
 }

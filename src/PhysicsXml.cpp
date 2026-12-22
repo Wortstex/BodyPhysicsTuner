@@ -118,7 +118,9 @@ namespace PhysicsXml
             }
         }
 
-        void ScaleText(pugi::xml_node a_parent, const char* a_tag, float a_factor, float a_min, float a_max, int& a_changed)
+        // a_seed: multiplying 0 gives 0, so a slider would be dead where the file has 0.
+        // With a seed, going above x1 adds (factor - 1) * seed there instead.
+        void ScaleText(pugi::xml_node a_parent, const char* a_tag, float a_factor, float a_min, float a_max, int& a_changed, float a_seed = 0.0f)
         {
             if (a_factor == 1.0f) {
                 return;
@@ -128,13 +130,14 @@ namespace PhysicsXml
                 return;
             }
             if (auto value = ParseFloat(node.text().as_string())) {
-                SetNumber(node.text(), *value, std::clamp(*value * a_factor, a_min, a_max), a_changed);
+                const float next = *value == 0.0f && a_factor > 1.0f ? (a_factor - 1.0f) * a_seed : *value * a_factor;
+                SetNumber(node.text(), *value, std::clamp(next, a_min, a_max), a_changed);
             }
         }
 
         constexpr const char* kAxes[3] = { "x", "y", "z" };
 
-        void ScaleAxis(pugi::xml_node a_parent, const char* a_tag, int a_axis, float a_factor, float a_min, float a_max, int& a_changed)
+        void ScaleAxis(pugi::xml_node a_parent, const char* a_tag, int a_axis, float a_factor, float a_min, float a_max, int& a_changed, float a_seed = 0.0f)
         {
             if (a_factor == 1.0f) {
                 return;
@@ -148,14 +151,15 @@ namespace PhysicsXml
                 return;
             }
             if (auto value = ParseFloat(attr.as_string())) {
-                SetAttr(attr, *value, std::clamp(*value * a_factor, a_min, a_max), a_changed, node);
+                const float next = *value == 0.0f && a_factor > 1.0f ? (a_factor - 1.0f) * a_seed : *value * a_factor;
+                SetAttr(attr, *value, std::clamp(next, a_min, a_max), a_changed, node);
             }
         }
 
-        void ScaleXYZ(pugi::xml_node a_parent, const char* a_tag, const Axis3& a_factor, float a_min, float a_max, int& a_changed)
+        void ScaleXYZ(pugi::xml_node a_parent, const char* a_tag, const Axis3& a_factor, float a_min, float a_max, int& a_changed, float a_seed = 0.0f)
         {
             for (int i = 0; i < 3; ++i) {
-                ScaleAxis(a_parent, a_tag, i, a_factor[i], a_min, a_max, a_changed);
+                ScaleAxis(a_parent, a_tag, i, a_factor[i], a_min, a_max, a_changed, a_seed);
             }
         }
 
@@ -208,42 +212,86 @@ namespace PhysicsXml
             }
         }
 
-        void ApplyBone(pugi::xml_node a_bone, const PartTune& a_t, int& a_changed)
+        // ---- the physics of hanging ----
+        // A part hangs still where spring pull = gravity pull:  drop = weight * gravity / spring strength.
+        // So "Let it hang" picks a drop and works out the spring strength for it, instead of just multiplying.
+
+        // how far "Let it hang" = 1 lets a part drop, in game units
+        float FullHang(Part a_part)
+        {
+            switch (a_part) {
+            case Part::Breasts:  return 8.0f;
+            case Part::Butt:     return 4.0f;
+            case Part::Belly:    return 5.0f;
+            case Part::Legs:     return 2.5f;
+            case Part::Genitals: return 2.0f;
+            default:             return 4.0f;
+            }
+        }
+
+        constexpr float kHangSwing = 120.0f;  // spring strength per mass while hanging: about 1.7 swings per second
+
+        // the part of a spring's drop: bones that hang on another moving bone only add a share
+        float HangTarget(const PartTune& a_t, Part a_part, float a_room, bool a_anchored)
+        {
+            return a_t.hang * FullHang(a_part) * a_room * (a_anchored ? 1.0f : 0.35f);
+        }
+
+        // The file may leave a setting out; the engine then uses a built-in value. Write that first so a slider can change it.
+        void FillIn(pugi::xml_node a_parent, const char* a_tag, const char* a_builtIn)
+        {
+            if (!a_parent.child(a_tag)) {
+                a_parent.append_child(a_tag).text().set(a_builtIn);
+            }
+        }
+
+        void FillInXYZ(pugi::xml_node a_parent, const char* a_tag)
+        {
+            auto node = ChildOrCreate(a_parent, a_tag);
+            for (const char* axis : kAxes) {
+                if (!node.attribute(axis)) {
+                    node.append_attribute(axis) = "0";
+                }
+            }
+        }
+
+        const Axis3 kOnes{ 1.0f, 1.0f, 1.0f };
+
+        void ApplyBone(pugi::xml_node a_bone, const PartTune& a_t, Part a_part, float a_room, int& a_changed)
         {
             constexpr float big = 1e9f;
             const auto&     adv = a_t.adv;
 
-            ScaleText(a_bone, "mass", a_t.weight, 0.0001f, big, a_changed);
+            ScaleText(a_bone, "mass", a_t.weight * (a_t.customGravity ? std::max(a_t.gravity, 1.0f) : 1.0f), 0.0001f, big, a_changed);
 
-            // gravity: your own value, or the file's value pulled toward full gravity by "Let it hang"
-            if (a_t.customGravity) {
-                auto existing = a_bone.child("gravity-factor");
-                // a bone without gravity-factor uses full gravity (1.0)
-                const float old = existing ? ParseFloat(existing.text().as_string()).value_or(1.0f) : 1.0f;
-                auto        node = existing ? existing : a_bone.append_child("gravity-factor");
-                if (!existing) {
-                    node.text().set(FormatFloat(old).c_str());
-                }
-                // FSMP clamps gravity-factor to 0..1. Above 1 the same drop is made with extra weight.
-                SetNumber(node.text(), old, std::min(a_t.gravity, 1.0f), a_changed);
-                if (a_t.gravity > 1.0f) {
-                    ScaleText(a_bone, "mass", a_t.gravity, 0.0001f, big, a_changed);
-                }
-            } else if (a_t.hang > 0.0f) {
-                if (auto node = a_bone.child("gravity-factor")) {
-                    const float old = ParseFloat(node.text().as_string()).value_or(1.0f);
-                    SetNumber(node.text(), old, Lerp(old, std::max(old, 1.0f), a_t.hang), a_changed);
-                }
+            // gravity: your own value or the file's; "Let it hang" needs enough of it to pull the part down
+            auto        existing = a_bone.child("gravity-factor");
+            const float old = existing ? ParseFloat(existing.text().as_string()).value_or(1.0f) : 1.0f;
+            // FSMP clamps gravity-factor to 0..1. Above 1 the same extra drop is made with extra weight (above).
+            float want = a_t.customGravity ? std::clamp(a_t.gravity, 0.0f, 1.0f) : old;
+            if (a_t.hang > 0.0f) {
+                want = std::max(want, std::min(1.0f, HangTarget(a_t, a_part, a_room, true) * kHangSwing / kGravity));
+            }
+            if (want != old) {
+                auto node = existing ? existing : a_bone.append_child("gravity-factor");
+                SetNumber(node.text(), old, want, a_changed);
             }
 
+            if (a_t.bounce > 1.0f) FillIn(a_bone, "restitution", "0");
+            if (a_t.calm > 1.0f) {
+                FillIn(a_bone, "linearDamping", "0");
+                FillIn(a_bone, "angularDamping", "0");
+            }
+            if (adv.rollingFriction > 1.0f) FillIn(a_bone, "rollingFriction", "0");
+            if (adv.marginMultiplier != 1.0f) FillIn(a_bone, "margin-multiplier", "1");
             CalmDamping(a_bone, "linearDamping", a_t.calm, a_changed);
             CalmDamping(a_bone, "angularDamping", a_t.calm, a_changed);
-            ScaleText(a_bone, "restitution", a_t.bounce, 0.0f, 1.0f, a_changed);
+            ScaleText(a_bone, "restitution", a_t.bounce, 0.0f, 1.0f, a_changed, 0.15f);
 
             ScaleXYZ(a_bone, "inertia", adv.inertia, 0.0f, big, a_changed);
-            ScaleText(a_bone, "friction", adv.friction, 0.0f, big, a_changed);
-            ScaleText(a_bone, "rollingFriction", adv.rollingFriction, 0.0f, big, a_changed);
-            ScaleText(a_bone, "margin-multiplier", adv.marginMultiplier, 0.0f, big, a_changed);
+            ScaleText(a_bone, "friction", adv.friction, 0.0f, big, a_changed, 0.2f);
+            ScaleText(a_bone, "rollingFriction", adv.rollingFriction, 0.0f, big, a_changed, 0.1f);
+            ScaleText(a_bone, "margin-multiplier", adv.marginMultiplier, 0.0f, big, a_changed, 0.5f);
 
             if (adv.comOffset != kZero3) {
                 auto transform = ChildOrCreate(a_bone, "centerOfMassTransform");
@@ -252,36 +300,114 @@ namespace PhysicsXml
             }
         }
 
-        void ApplySpring(pugi::xml_node a_spring, const PartTune& a_t, int& a_changed)
+        // what a spring is attached to and has to carry
+        struct SpringLoad
+        {
+            Axis3 sag{ 0, 0, 0 };        // how the numbers change when the part drops one unit
+            float massBefore = 0.0f;     // the moving mass the engine sees, original file
+            float massNow = 0.0f;        // ... with your weight
+            float pull = 0.0f;           // gravity pull on it with your values (mass * acceleration)
+            float pullPlain = 0.0f;      // ... without the extra gravity "Let it hang" asked for
+            bool  anchored = true;       // tied to the skeleton (not to another moving bone)
+        };
+
+        void ApplySpring(pugi::xml_node a_spring, const PartTune& a_t, Part a_part, float a_room, const SpringLoad& a_load, float a_cap, int& a_changed)
         {
             constexpr float big = 1e9f;
             const auto&     adv = a_t.adv;
 
-            // "Let it hang": along one axis, much softer and more room downward
-            Axis3 hangStiff{};
-            Axis3 hangLower{};
-            if (a_t.hang > 0.0f) {
-                hangStiff[a_t.hangAxis] = Lerp(1.0f, 0.08f, a_t.hang);
-                hangLower[a_t.hangAxis] = Lerp(1.0f, 3.0f, a_t.hang);
-            }
-
-            ScaleXYZ(a_spring, "linearStiffness", Mul(Mul(Uniform(a_t.firmness), adv.stiffness), hangStiff), 0.0f, big, a_changed);
+            if (a_t.bounce > 1.0f || adv.linBounce != kOnes) FillInXYZ(a_spring, "linearBounce");
+            if (a_t.bounce > 1.0f || adv.angBounce != kOnes) FillInXYZ(a_spring, "angularBounce");
+            if (a_t.hang > 0.0f) FillInXYZ(a_spring, "linearDamping");
             ScaleXYZ(a_spring, "angularStiffness", Mul(Uniform(a_t.firmness), adv.angStiffness), 0.0f, big, a_changed);
             ScaleXYZ(a_spring, "linearDamping", Mul(Uniform(a_t.calm), adv.springDamping), 0.0f, big, a_changed);
             ScaleXYZ(a_spring, "angularDamping", Mul(Uniform(a_t.calm), adv.angSpringDamping), 0.0f, big, a_changed);
-            ScaleXYZ(a_spring, "linearLowerLimit", Mul(Mul(Uniform(a_t.range), adv.lowerLimit), hangLower), -big, big, a_changed);
-            ScaleXYZ(a_spring, "linearUpperLimit", Mul(Uniform(a_t.range), adv.upperLimit), -big, big, a_changed);
-            ScaleXYZ(a_spring, "angularLowerLimit", Mul(Uniform(a_t.range), adv.angLowerLimit), -3.1f, 3.1f, a_changed);
-            ScaleXYZ(a_spring, "angularUpperLimit", Mul(Uniform(a_t.range), adv.angUpperLimit), -3.1f, 3.1f, a_changed);
-            ScaleXYZ(a_spring, "linearEquilibrium", Uniform(a_t.sag), -big, big, a_changed);
-            ScaleXYZ(a_spring, "linearBounce", Mul(Uniform(a_t.bounce), adv.linBounce), 0.0f, 1.0f, a_changed);
-            ScaleXYZ(a_spring, "angularBounce", Mul(Uniform(a_t.bounce), adv.angBounce), 0.0f, 1.0f, a_changed);
+            // Range scales the room there is; the per-axis rows can also open a direction the file has locked (0)
+            ScaleXYZ(a_spring, "linearLowerLimit", Uniform(a_t.range), -big, big, a_changed);
+            ScaleXYZ(a_spring, "linearUpperLimit", Uniform(a_t.range), -big, big, a_changed);
+            ScaleXYZ(a_spring, "angularLowerLimit", Uniform(a_t.range), -3.1f, 3.1f, a_changed);
+            ScaleXYZ(a_spring, "angularUpperLimit", Uniform(a_t.range), -3.1f, 3.1f, a_changed);
+            ScaleXYZ(a_spring, "linearLowerLimit", adv.lowerLimit, -big, big, a_changed, -1.0f);
+            ScaleXYZ(a_spring, "linearUpperLimit", adv.upperLimit, -big, big, a_changed, 1.0f);
+            ScaleXYZ(a_spring, "angularLowerLimit", adv.angLowerLimit, -3.1f, 3.1f, a_changed, -0.05f);
+            ScaleXYZ(a_spring, "angularUpperLimit", adv.angUpperLimit, -3.1f, 3.1f, a_changed, 0.05f);
+            ScaleXYZ(a_spring, "linearBounce", Mul(Uniform(a_t.bounce), adv.linBounce), 0.0f, 1.0f, a_changed, 0.15f);
+            ScaleXYZ(a_spring, "angularBounce", Mul(Uniform(a_t.bounce), adv.angBounce), 0.0f, 1.0f, a_changed, 0.15f);
 
+            auto attrOf = [&](const char* a_tag, int a_axis) { return a_spring.child(a_tag).attribute(kAxes[a_axis]); };
+            auto number = [&](const char* a_tag, int a_axis) { return ParseFloat(attrOf(a_tag, a_axis).as_string()).value_or(0.0f); };
+
+            // Sag: scales the built-in droop; without one, going above x1 adds a droop toward the feet
+            const bool hasDroop = number("linearEquilibrium", 0) != 0.0f || number("linearEquilibrium", 1) != 0.0f || number("linearEquilibrium", 2) != 0.0f;
+            if (hasDroop) {
+                ScaleXYZ(a_spring, "linearEquilibrium", Uniform(a_t.sag), -big, big, a_changed);
+            } else if (a_t.sag > 1.0f && a_load.anchored) {
+                const float add = a_t.sag - 1.0f;
+                AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), Axis3{ a_load.sag.x * add, a_load.sag.y * add, a_load.sag.z * add }, a_changed);
+                for (int i = 0; i < 3; ++i) {  // and room to get there
+                    const float to = a_load.sag[i] * add * 1.2f;
+                    const char* tag = to > 0.0f ? "linearUpperLimit" : "linearLowerLimit";
+                    const float now = number(tag, i);
+                    if (std::abs(to) > 0.1f && number("linearLowerLimit", i) <= number("linearUpperLimit", i) && std::abs(now) < std::abs(to)) {
+                        if (auto a = attrOf(tag, i)) SetAttr(a, now, to, a_changed, a_spring.child(tag));
+                    }
+                }
+            }
             if (adv.restOffset != kZero3) {
                 AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), adv.restOffset, a_changed);
             }
             if (adv.restAngle != kZero3) {
                 AddXYZ(ChildOrCreate(a_spring, "angularEquilibrium"), adv.restAngle, a_changed);
+            }
+
+            // Spring strength. The engine never uses more than cap * mass. Files often ask for much more, and then
+            // Firmness or Weight would change a number without changing anything you can see. So changes start
+            // from the strength that is really used.
+            const bool  limited = std::string_view(a_spring.child("linearStiffnessLimited").text().as_string("true")) != "false";
+            const float usable = limited && a_load.massBefore > 0.0f ? a_cap * a_load.massBefore : big;
+            const float target = a_t.hang > 0.0f ? HangTarget(a_t, a_part, a_room, a_load.anchored) : 0.0f;
+            const bool  weightChanged = std::abs(a_load.massNow - a_load.massBefore) > 1e-6f * a_load.massBefore;
+            for (int i = 0; i < 3; ++i) {
+                auto attr = attrOf("linearStiffness", i);
+                if (!attr) {
+                    continue;
+                }
+                const float old = number("linearStiffness", i);
+                const float factor = a_t.firmness * adv.stiffness[i];
+                float       next = (weightChanged || factor < 1.0f ? std::min(old, usable) : old) * factor;
+
+                const float along = std::abs(a_load.sag[i]);  // how much this axis points at the floor
+                if (target > 0.0f && along > 0.25f && a_load.pull > 0.0f) {
+                    // the file may rest the part a bit higher or lower than modeled: count that in
+                    const float rest = number("linearEquilibrium", i) * (a_load.sag[i] > 0.0f ? 1.0f : -1.0f);
+                    const float stretch = std::max(target * along - rest, 0.05f);
+                    const float soft = a_load.pull * along / stretch;
+                    const float held = std::min(next, limited && a_load.massNow > 0.0f ? a_cap * a_load.massNow : big);
+                    if (a_load.pullPlain * along < stretch * held) {  // it wouldn't drop that far by itself
+                        const bool softer = soft < next;
+                        next = soft;
+                        // soft springs swing for a long time: keep it from wobbling forever
+                        if (auto damping = attrOf("linearDamping", i); damping && softer) {
+                            const float was = number("linearDamping", i);
+                            const float calm = 0.7f * std::sqrt(next * a_load.massNow) * std::max(a_t.calm, 0.1f);
+                            if (calm > was) {
+                                SetAttr(damping, was, calm, a_changed, a_spring.child("linearDamping"));
+                            }
+                        }
+                    }
+                    // make sure there is room on the side it drops to
+                    const float room = target * along * 1.35f;
+                    const float lo = number("linearLowerLimit", i);
+                    const float hi = number("linearUpperLimit", i);
+                    if (lo <= hi) {
+                        if (a_load.sag[i] > 0.0f && hi < room) {
+                            if (auto a = attrOf("linearUpperLimit", i)) SetAttr(a, hi, room, a_changed, a_spring.child("linearUpperLimit"));
+                        } else if (a_load.sag[i] < 0.0f && lo > -room) {
+                            if (auto a = attrOf("linearLowerLimit", i)) SetAttr(a, lo, -room, a_changed, a_spring.child("linearLowerLimit"));
+                        }
+                    }
+                }
+                SetAttr(attr, old, std::clamp(next, 0.0f, big), a_changed, a_spring.child("linearStiffness"));
             }
         }
 
@@ -292,19 +418,20 @@ namespace PhysicsXml
             const float     hangSoft = a_t.hang > 0.0f ? Lerp(1.0f, 0.08f, a_t.hang) : 1.0f;
             const float     hangRoom = a_t.hang > 0.0f ? Lerp(1.0f, 3.0f, a_t.hang) : 1.0f;
             const auto&     adv = a_t.adv;
-            const float     stiff = a_t.firmness * adv.stiffness[a_t.hangAxis] * hangSoft;
+            const int       axis = a_t.hangAxis < 0 ? 2 : a_t.hangAxis;
+            const float     stiff = a_t.firmness * adv.stiffness[axis] * hangSoft;
             ScaleText(a_spring, "stiffness", stiff, 0.0f, big, a_changed);
-            ScaleText(a_spring, "damping", a_t.calm * adv.springDamping[a_t.hangAxis], 0.0f, big, a_changed);
+            ScaleText(a_spring, "damping", a_t.calm * adv.springDamping[axis], 0.0f, big, a_changed);
 
             const float room = a_t.range * hangRoom;
             if (auto node = a_spring.child("maxDistanceFactor")) {
                 if (auto v = ParseFloat(node.text().as_string())) {
-                    SetNumber(node.text(), *v, 1.0f + (*v - 1.0f) * room * adv.upperLimit[a_t.hangAxis], a_changed);
+                    SetNumber(node.text(), *v, 1.0f + (*v - 1.0f) * room * adv.upperLimit[axis], a_changed);
                 }
             }
             if (auto node = a_spring.child("minDistanceFactor")) {
                 if (auto v = ParseFloat(node.text().as_string())) {
-                    SetNumber(node.text(), *v, std::max(0.0f, 1.0f - (1.0f - *v) * room * adv.lowerLimit[a_t.hangAxis]), a_changed);
+                    SetNumber(node.text(), *v, std::max(0.0f, 1.0f - (1.0f - *v) * room * adv.lowerLimit[axis]), a_changed);
                 }
             }
         }
@@ -411,6 +538,127 @@ namespace PhysicsXml
             }
         }
 
+        // ---- single values (the XML editor) ----
+        // key: "bone|L Breast01|mass", "spring|3|A>B|linearStiffness.z", "bone|X|centerOfMassTransform/origin.y"
+        std::string BoneKey(const std::string& a_name) { return "bone|" + a_name + "|"; }
+        std::string SpringKey(std::size_t a_index, const Spring& a_spring) { return std::format("spring|{}|{}>{}|", a_index, a_spring.bodyB, a_spring.bodyA); }
+
+        void CollectValues(pugi::xml_node a_node, const std::string& a_prefix, const std::string& a_path, std::vector<RawValue>& a_out)
+        {
+            for (const char* axis : { "x", "y", "z", "w" }) {
+                if (auto attr = a_node.attribute(axis)) {
+                    if (auto v = ParseFloat(attr.as_string())) {
+                        a_out.push_back({ a_prefix + a_path + "." + axis, a_path + " " + axis, *v });
+                    }
+                }
+            }
+            bool nested = false;
+            for (auto child : a_node.children()) {
+                if (child.type() == pugi::node_element) {
+                    nested = true;
+                    CollectValues(child, a_prefix, a_path + "/" + child.name(), a_out);
+                }
+            }
+            if (!nested) {
+                if (auto v = ParseFloat(a_node.text().as_string())) {
+                    a_out.push_back({ a_prefix + a_path, a_path, *v });
+                }
+            }
+        }
+
+        void ApplyRaw(pugi::xml_node a_element, const std::string& a_prefix, const std::map<std::string, float>& a_raw, int& a_changed)
+        {
+            for (auto it = a_raw.lower_bound(a_prefix); it != a_raw.end() && it->first.starts_with(a_prefix); ++it) {
+                std::string path = it->first.substr(a_prefix.size());
+                std::string axis;
+                if (const auto dot = path.rfind('.'); dot != std::string::npos) {
+                    axis = path.substr(dot + 1);
+                    path.resize(dot);
+                }
+                auto node = a_element.first_element_by_path(path.c_str());
+                if (!node) {
+                    continue;
+                }
+                if (axis.empty()) {
+                    SetNumber(node.text(), ParseFloat(node.text().as_string()).value_or(0.0f), it->second, a_changed);
+                } else if (auto attr = node.attribute(axis.c_str())) {
+                    SetAttr(attr, ParseFloat(attr.as_string()).value_or(0.0f), it->second, a_changed, node);
+                }
+            }
+        }
+
+        // ---- where the part comes to rest under gravity (a small solver, only up/down) ----
+        // Each spring direction works on its own, so this solves X, Y and Z one after another.
+        // All values are turned so that "+" is the side the part drops to.
+        struct RestSpring
+        {
+            int   moving = -1;   // bone index
+            int   other = -1;    // bone index, -1 = the skeleton
+            float share[3]{};    // how much each axis points at the floor
+            float k[3]{}, rest[3]{};
+            float down[3]{ 1e9f, 1e9f, 1e9f }, up[3]{ 1e9f, 1e9f, 1e9f };
+        };
+
+        void SolveRest(const std::vector<RestSpring>& a_springs, const std::vector<float>& a_pull, const std::vector<Part>& a_partOf, std::array<Drop, kPartCount>& a_out)
+        {
+            const auto count = a_pull.size();
+            std::vector<std::vector<std::pair<const RestSpring*, bool>>> of(count);
+            std::vector<const RestSpring*> holder(count, nullptr);
+            for (const auto& s : a_springs) {
+                of[s.moving].emplace_back(&s, true);
+                if (!holder[s.moving]) {
+                    holder[s.moving] = &s;
+                }
+                if (s.other >= 0) {
+                    of[s.other].emplace_back(&s, false);
+                }
+            }
+            std::vector<float> drop(count, 0.0f);
+            std::vector<char>  stopped(count, 0);
+            for (int axis = 0; axis < 3; ++axis) {
+                std::vector<float> z(count, 0.0f);
+                std::vector<char>  stop(count, 0);
+                for (int round = 0; round < 400; ++round) {
+                    float moved = 0.0f;
+                    for (std::size_t b = 0; b < count; ++b) {
+                        if (!holder[b]) {
+                            continue;
+                        }
+                        const float pull = a_pull[b] * holder[b]->share[axis];
+                        float force = pull, stiff = 0.0f, lo = -1e9f, hi = 1e9f;
+                        for (const auto& [s, moving] : of[b]) {
+                            const int   partner = moving ? s->other : s->moving;
+                            const float base = partner >= 0 ? z[partner] : 0.0f;
+                            force += s->k[axis] * (moving ? base + s->rest[axis] : base - s->rest[axis]);
+                            stiff += s->k[axis];
+                            lo = std::max(lo, base - (moving ? s->up[axis] : s->down[axis]));
+                            hi = std::min(hi, base + (moving ? s->down[axis] : s->up[axis]));
+                        }
+                        const float want = stiff > 1e-6f ? force / stiff : (pull > 1e-3f ? hi : 0.0f);
+                        const float next = std::clamp(want, std::min(lo, hi), std::max(lo, hi));
+                        moved = std::max(moved, std::abs(next - z[b]));
+                        z[b] = next;
+                        stop[b] = want > hi + 0.02f;
+                    }
+                    if (moved < 1e-4f) {
+                        break;
+                    }
+                }
+                for (std::size_t b = 0; b < count; ++b) {
+                    if (holder[b]) {
+                        drop[b] += z[b] * holder[b]->share[axis];
+                        stopped[b] |= stop[b] && holder[b]->share[axis] > 0.5f;
+                    }
+                }
+            }
+            for (std::size_t b = 0; b < count; ++b) {
+                auto& out = a_out[static_cast<int>(a_partOf[b])];
+                if (holder[b] && std::abs(drop[b]) < 1e6f && (!out.known || drop[b] > out.units)) {
+                    out = { drop[b], stopped[b] != 0, true };
+                }
+            }
+        }
+
         std::filesystem::path DiskPath(std::string a_dataPath)
         {
             std::ranges::replace(a_dataPath, '/', '\\');
@@ -432,6 +680,59 @@ namespace PhysicsXml
             }
         }
         return count;
+    }
+
+    SpringFrame FrameOf(const File& a_file, std::size_t a_spring)
+    {
+        SpringFrame out;
+        const auto& spring = a_file.springs[a_spring];
+        auto        moves = [&](const std::string& a_name) {
+            return std::ranges::any_of(a_file.bones, [&](const Bone& b) { return b.dynamic && b.name == a_name; });
+        };
+        out.movingIsA = moves(spring.bodyA) || !moves(spring.bodyB);
+        for (const auto& [tag, node] : spring.props) {
+            if (tag == "useLinearReferenceFrameA") {
+                out.refA = std::string_view(Trim(node.text().as_string())) == "true";
+            } else if (tag == "frameInB" || tag == "frameInA") {
+                out.frameInA = tag == "frameInA";
+                if (auto basis = node.child("basis")) {
+                    float q[4] = { basis.attribute("x").as_float(0), basis.attribute("y").as_float(0), basis.attribute("z").as_float(0), basis.attribute("w").as_float(1) };
+                    const float length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+                    if (length > 1e-4f) {
+                        for (int i = 0; i < 4; ++i) {
+                            out.quat[i] = q[i] / length;
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    bool IsSoftbody(const File& a_file)
+    {
+        std::string path = a_file.dataPath;
+        std::ranges::transform(path, path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        // 3BA has 6 moving breast bones; SOFTBODY builds each breast from dozens
+        return path.find("softbody") != std::string::npos || a_file.parts[static_cast<int>(Part::Breasts)].bones > 12;
+    }
+
+    std::vector<RawValue> BoneValues(const File& a_file, std::size_t a_bone)
+    {
+        std::vector<RawValue> out;
+        for (const auto& [tag, node] : a_file.bones[a_bone].props) {
+            CollectValues(node, BoneKey(a_file.bones[a_bone].name), tag, out);
+        }
+        return out;
+    }
+
+    std::vector<RawValue> SpringValues(const File& a_file, std::size_t a_spring)
+    {
+        std::vector<RawValue> out;
+        for (const auto& [tag, node] : a_file.springs[a_spring].props) {
+            CollectValues(node, SpringKey(a_spring, a_file.springs[a_spring]), tag, out);
+        }
+        return out;
     }
 
     std::shared_ptr<File> Load(const std::string& a_dataPath)
@@ -554,10 +855,40 @@ namespace PhysicsXml
             }
         }
 
+        // SOFTBODY has many bones whose names we may not know: they belong to the part they are tied to
+        {
+            std::string lower = a_dataPath;
+            std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            for (auto& bone : file->bones) {
+                bone.part = ClassifyBone(bone.name);
+            }
+            for (int round = 0; round < 12 && lower.find("softbody") != std::string::npos; ++round) {
+                bool any = false;
+                for (const auto& spring : file->springs) {
+                    auto a = boneIndex.find(spring.bodyA);
+                    auto b = boneIndex.find(spring.bodyB);
+                    if (a == boneIndex.end() || b == boneIndex.end()) {
+                        continue;
+                    }
+                    auto& pa = file->bones[a->second].part;
+                    auto& pb = file->bones[b->second].part;
+                    if (pa == Part::Other && pb != Part::Other) {
+                        pa = pb;
+                        any = true;
+                    } else if (pb == Part::Other && pa != Part::Other && PropFloat(file->bones[b->second].props, "mass").value_or(0.0f) > 0.0f) {
+                        pb = pa;
+                        any = true;
+                    }
+                }
+                if (!any) {
+                    break;
+                }
+            }
+        }
+
         std::array<int, kPartCount> gravityCount{};
         for (auto& bone : file->bones) {
             bone.dynamic = PropFloat(bone.props, "mass").value_or(0.0f) > 0.0f;
-            bone.part = ClassifyBone(bone.name);
             if (!bone.dynamic) {
                 continue;
             }
@@ -579,9 +910,15 @@ namespace PhysicsXml
         };
         for (auto& spring : file->springs) {
             const auto& owner = isDynamic(spring.bodyA) || !isDynamic(spring.bodyB) ? spring.bodyA : spring.bodyB;
-            spring.part = ClassifyBone(owner);
+            const auto  known = boneIndex.find(owner);
+            spring.part = known != boneIndex.end() ? file->bones[known->second].part : ClassifyBone(owner);
             auto& info = file->parts[static_cast<int>(spring.part)];
             info.springs++;
+            for (const auto& [propTag, node] : spring.props) {
+                if (propTag == "linearEquilibrium") {
+                    info.hasSag |= node.attribute("x").as_float() != 0.0f || node.attribute("y").as_float() != 0.0f || node.attribute("z").as_float() != 0.0f;
+                }
+            }
             (spring.kind == SpringKind::Generic ? info.genericSprings : spring.kind == SpringKind::StiffSpring ? info.stiffSprings : info.coneSprings)++;
         }
 
@@ -590,8 +927,10 @@ namespace PhysicsXml
         return file;
     }
 
-    Result Generate(const File& a_file, const Tuning& a_tuning, const std::array<float, kPartCount>* a_mass, const std::array<float, kPartCount>* a_room)
+    Result Generate(const File& a_file, const Tuning& a_tuning, const std::array<float, kPartCount>* a_mass, const std::array<float, kPartCount>* a_room, const Env* a_env)
     {
+        static const Env defaultEnv;
+        const Env&       env = a_env ? *a_env : defaultEnv;
         // "Real size" works through the same sliders: more weight, more room
         TuneSet parts = a_tuning.parts;
         for (int i = 0; i < kPartCount; ++i) {
@@ -624,7 +963,16 @@ namespace PhysicsXml
         system.append_child(pugi::node_comment)
             .set_value(std::format(" Generated by Body Physics Tuner from {} - temporary file, safe to delete ", a_file.dataPath).c_str());
 
+        // masses and gravity before / after, so springs know what they carry
+        std::unordered_map<std::string, int> indexOf;
+        std::vector<float>                   massBefore(a_file.bones.size(), 0.0f), massNow(a_file.bones.size(), 0.0f), pull(a_file.bones.size(), 0.0f), plain(a_file.bones.size(), 0.0f), massFinal(a_file.bones.size(), 0.0f), pullFinal(a_file.bones.size(), 0.0f);
+        std::vector<Part>                    partOf(a_file.bones.size(), Part::Other);
+        auto roomOf = [&](Part a_part) { return a_room ? (*a_room)[static_cast<int>(a_part)] : 1.0f; };
+
         for (const auto& bone : a_file.bones) {
+            const auto index = indexOf.size();
+            indexOf[bone.name] = static_cast<int>(index);
+            partOf[index] = bone.part;
             auto element = system.append_child("bone");
             element.append_attribute("name") = bone.name.c_str();
             for (const auto& [tag, node] : bone.props) {
@@ -632,24 +980,67 @@ namespace PhysicsXml
             }
             if (bone.dynamic) {
                 t_owner = bone.name;
-                ApplyBone(element, parts[static_cast<int>(bone.part)], changed);
+                massBefore[index] = ParseFloat(element.child("mass").text().as_string()).value_or(0.0f);
+                ApplyBone(element, parts[static_cast<int>(bone.part)], bone.part, roomOf(bone.part), changed);
+            }
+            massNow[index] = std::max(0.0f, ParseFloat(element.child("mass").text().as_string()).value_or(0.0f));
+            const auto gravity = element.child("gravity-factor");
+            const float factor = std::clamp(gravity ? ParseFloat(gravity.text().as_string()).value_or(1.0f) : 1.0f, 0.0f, 1.0f);
+            pull[index] = massNow[index] * kGravity * factor;
+            const auto& partTune = parts[static_cast<int>(bone.part)];
+            const float ownFactor = partTune.customGravity ? partTune.gravity : PropFloat(bone.props, "gravity-factor").value_or(1.0f);
+            plain[index] = massNow[index] * kGravity * std::min(factor, std::clamp(ownFactor, 0.0f, 1.0f));
+
+            // values typed in the XML editor come last and don't change anything else
+            t_owner = bone.name;
+            ApplyRaw(element, BoneKey(bone.name), a_tuning.raw, changed);
+            massFinal[index] = std::max(0.0f, ParseFloat(element.child("mass").text().as_string()).value_or(0.0f));
+            const auto gravityFinal = element.child("gravity-factor");
+            pullFinal[index] = massFinal[index] * kGravity * std::clamp(gravityFinal ? ParseFloat(gravityFinal.text().as_string()).value_or(1.0f) : 1.0f, 0.0f, 1.0f);
+        }
+
+        // which moving bone hangs on which: a spring also carries everything below it
+        std::vector<SpringFrame> frames;
+        std::vector<int>         movingOf, otherOf, parent(a_file.bones.size(), -1);
+        for (std::size_t i = 0; i < a_file.springs.size(); ++i) {
+            const auto& spring = a_file.springs[i];
+            frames.push_back(FrameOf(a_file, i));
+            auto find = [&](const std::string& a_name) {
+                auto it = indexOf.find(a_name);
+                return it != indexOf.end() && massBefore[it->second] > 0.0f ? it->second : -1;
+            };
+            const int a = find(spring.bodyA), b = find(spring.bodyB);
+            movingOf.push_back(frames.back().movingIsA ? a : b);
+            otherOf.push_back(frames.back().movingIsA ? b : a);
+            if (movingOf.back() >= 0 && otherOf.back() >= 0 && parent[movingOf.back()] < 0) {
+                parent[movingOf.back()] = otherOf.back();
             }
         }
+        std::vector<float> carried = pull, carriedPlain = plain;
+        for (std::size_t b = 0; b < parent.size(); ++b) {
+            int depth = 0;
+            for (int up = parent[b]; up >= 0 && up != static_cast<int>(b) && depth < 32; up = parent[up], ++depth) {
+                carried[up] += pull[b];
+                carriedPlain[up] += plain[b];
+            }
+        }
+        std::vector<RestSpring> restSprings;
 
         // springs are written out in full (no templates), loose ones first, then each group
         std::vector<pugi::xml_node> groups;
         for (int g = 0; g < a_file.groups; ++g) {
             groups.push_back(pugi::xml_node{});
         }
-        for (const auto& spring : a_file.springs) {
-            pugi::xml_node parent = system;
+        for (std::size_t springIndex = 0; springIndex < a_file.springs.size(); ++springIndex) {
+            const auto&    spring = a_file.springs[springIndex];
+            pugi::xml_node parentNode = system;
             if (spring.group >= 0 && spring.group < a_file.groups) {
                 if (!groups[spring.group]) {
                     groups[spring.group] = system.append_child("constraint-group");
                 }
-                parent = groups[spring.group];
+                parentNode = groups[spring.group];
             }
-            auto element = parent.append_child(SpringTag(spring.kind));
+            auto element = parentNode.append_child(SpringTag(spring.kind));
             element.append_attribute("bodyA") = spring.bodyA.c_str();
             element.append_attribute("bodyB") = spring.bodyB.c_str();
             for (const auto& [tag, node] : spring.props) {
@@ -665,8 +1056,65 @@ namespace PhysicsXml
                 ApplyConeTwist(element, tune, changed);
                 break;
             default:
-                ApplySpring(element, tune, changed);
+                {
+                    const int  moving = movingOf[springIndex];
+                    const int  other = otherOf[springIndex];
+                    SpringLoad load;
+                    load.anchored = other < 0;
+                    // which way is down for this spring's numbers
+                    const float sign = frames[springIndex].Sign();
+                    Axis3 sag = springIndex < env.sag.size() ? env.sag[springIndex] : Axis3{ 0.0f, 0.0f, -sign };
+                    if (sag == kZero3) {
+                        sag = Axis3{ 0.0f, 0.0f, -sign };
+                    }
+                    load.sag = sag;
+                    if (tune.hangAxis >= 0) {  // you chose the axis: keep only that one, on the side that points down
+                        load.sag = kZero3;
+                        load.sag[tune.hangAxis] = std::abs(sag[tune.hangAxis]) > 0.05f ? (sag[tune.hangAxis] > 0 ? 1.0f : -1.0f) : -sign;
+                    }
+                    auto together = [&](const std::vector<float>& a_m) {  // two moving bones share the motion
+                        if (moving < 0) return 0.0f;
+                        return other < 0 ? a_m[moving] : a_m[moving] * a_m[other] / std::max(a_m[moving] + a_m[other], 1e-9f);
+                    };
+                    load.massBefore = together(massBefore);
+                    load.massNow = together(massNow);
+                    load.pull = moving >= 0 ? carried[moving] : 0.0f;
+                    load.pullPlain = moving >= 0 ? carriedPlain[moving] : 0.0f;
+                    ApplySpring(element, tune, spring.part, roomOf(spring.part), load, env.capPerMass, changed);
+                    ApplyRaw(element, SpringKey(springIndex, spring), a_tuning.raw, changed);
+
+                    // for the drop estimate: this spring as the engine will use it, along the real down
+                    if (moving >= 0) {
+                        auto at = [&](const char* a_tag, int a_axis, float a_missing) {
+                            auto attr = element.child(a_tag).attribute(kAxes[a_axis]);
+                            return attr ? ParseFloat(attr.as_string()).value_or(a_missing) : a_missing;
+                        };
+                        const bool limited = std::string_view(element.child("linearStiffnessLimited").text().as_string("true")) != "false";
+                        const float usable = limited ? env.capPerMass * together(massFinal) : 1e9f;
+                        RestSpring rest{ moving, other };
+                        bool       capped = false;
+                        for (int i = 0; i < 3; ++i) {
+                            const float along = std::abs(sag[i]);
+                            const float k = at("linearStiffness", i, 0.0f);
+                            capped |= along > 0.25f && k > usable * 1.001f;
+                            const float side = sag[i] < 0.0f ? -1.0f : 1.0f;
+                            rest.share[i] = along;
+                            rest.k[i] = std::min(k, usable);
+                            rest.rest[i] = at("linearEquilibrium", i, 0.0f) * side;
+                            const float lo = at("linearLowerLimit", i, 1.0f), hi = at("linearUpperLimit", i, -1.0f);
+                            if (lo <= hi) {
+                                rest.down[i] = side > 0 ? hi : -lo;
+                                rest.up[i] = side > 0 ? -lo : hi;
+                            }
+                        }
+                        result.capped[static_cast<int>(spring.part)] += capped ? 1 : 0;
+                        restSprings.push_back(rest);
+                    }
+                }
                 break;
+            }
+            if (spring.kind != SpringKind::Generic) {
+                ApplyRaw(element, SpringKey(springIndex, spring), a_tuning.raw, changed);
             }
         }
 
@@ -710,6 +1158,8 @@ namespace PhysicsXml
                 ApplyShape(element, it->second, changed, movingBones);
             }
         }
+
+        SolveRest(restSprings, pullFinal, partOf, result.drop);
 
         std::ostringstream stream;
         out.save(stream, "  ", pugi::format_default, pugi::encoding_utf8);

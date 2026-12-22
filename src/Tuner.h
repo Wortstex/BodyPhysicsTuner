@@ -17,26 +17,48 @@ namespace Tuner
         Problem   // red
     };
 
-    struct Snapshot
+    // Two physics files can be tuned side by side: your body's own (3BA...) and SOFTBODY's
+    enum Channel : int
+    {
+        kBody = 0,
+        kSoftbody = 1,
+        kChannels = 2
+    };
+
+    // everything about one physics file
+    struct View
     {
         std::string                              status;
         Light                                    light = Light::Waiting;
         std::string                              sourceFile;  // e.g. "3BBB-Amazing.xml"
         std::string                              sourcePath;  // full Data-relative path
         std::shared_ptr<const PhysicsXml::File>  file;
-        bool                                     paused = false;
         bool                                     tuningActive = false;
         int                                      lastChangedValues = 0;  // proof that the last apply changed something
         std::vector<std::string>                 lastChanges;            // readable list of those values
         double                                   lastApplySeconds = 0.0; // steady clock time of the last successful apply (0 = never)
-        bool                                     raceMenuOpen = false;
-        bool                                     raceMenuLive = false;   // RaceMenu was un-paused by us
+        std::array<PhysicsXml::Drop, kPartCount> dropFile{};             // where each part rests with the untouched file
+        std::array<PhysicsXml::Drop, kPartCount> dropNow{};              // ... with your tuning
+        std::array<int, kPartCount>              capped{};               // springs at the engine's strength limit
+        std::array<Axis3, kPartCount>            downOf{};               // how the spring numbers change when the part drops (0,0,0 = not known)
+        std::string                              fight;                  // another mod keeps changing the file: its file, "" = no
 
         std::vector<BodySize::ShapeReport>       shapeReports;           // what each collision shape is on your character
         bool                                     shapesInspected = false;
         std::string                              physicsItem;            // name of the item that carries the body physics
         std::string                              physicsModel;           // its .nif (meshes\...) - added collision meshes go in here
+        RE::FormID                               addonID = 0;
         std::string                              activeFile;              // the generated file your character uses
+    };
+
+    struct Snapshot : View  // the body's own file, plus everything shared
+    {
+        View                                     soft;                   // SOFTBODY's file (soft.file empty = not on you)
+        std::string                              softPlugin;             // SOFTBODY's plugin in your load order, "" = not installed
+        std::string                              shapePhysics;           // the Shape Physics mod is loaded
+        bool                                     paused = false;
+        bool                                     raceMenuOpen = false;
+        bool                                     raceMenuLive = false;   // RaceMenu was un-paused by us
 
         std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
         std::string                              cbpcStatus;
@@ -53,11 +75,14 @@ namespace Tuner
 
     // Safe to call from the menu (any thread)
     Snapshot GetSnapshot();
-    void     Apply(const Tuning& a_tuning);  // show these values on your character now
-    void     ShowOriginal();                // switch back to the file's own physics
-    void     Rescan();                      // look for the physics file again
-    void     SetMode(Mode a_mode, const Tuning& a_saved);
-    void     SetSaved(const Tuning& a_saved);  // remember saved values without changing anything on screen
+    void     Apply(const Tuning& a_tuning, Channel a_channel = kBody);  // show these values on your character now
+    void     ShowOriginal();                // switch back to the files' own physics
+    void     ApplyBoth(const Tuning& a_body, const Tuning& a_soft);
+    void     Rescan();                      // look for the physics files again
+    void     SetMode(Mode a_mode, const Tuning& a_body, const Tuning& a_soft);
+    void     SetSaved(const Tuning& a_body, const Tuning& a_soft);  // remember saved values without changing anything on screen
+    void     ReportFps(float a_fps);        // the engine's spring strength limit depends on how often it calculates
+    float    CapPerMass();
 
     // Real size
     void            UseCurrentSizeAsNormal();     // your shape right now becomes x1
@@ -65,7 +90,7 @@ namespace Tuner
     BodySize::Sizes NormalSize();
     void            SetNormalSize(const BodySize::Sizes& a_normal);  // e.g. from a preset
 
-    void InspectShapes(std::vector<std::string> a_extraMeshes = {});  // look at your character's meshes for the Collision tab
+    void InspectShapes(std::vector<std::string> a_extraMeshes = {}, Channel a_channel = kBody);  // look at your character's meshes for the Collision tab
 
     // CBPC (writes CBPC's own config file, then "cbpc reload")
     void ApplyCbpc(std::shared_ptr<const Cbpc::File> a_file, const CbpcTunes& a_tunes);

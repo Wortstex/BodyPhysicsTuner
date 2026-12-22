@@ -16,6 +16,9 @@ namespace UI
 
         // ---------------- state (only touched by the menu) ----------------
         Tuning    g_working{};           // what the SMP sliders show
+        Tuning    g_soft{};              // the same for SOFTBODY's own physics file
+        Tuner::Channel g_channel = Tuner::kBody;  // which of the two the open tab edits
+        bool      g_softChanged = false;
         bool      g_changed = false;     // an SMP value changed this frame -> apply
         bool      g_comparing = false;
         CbpcTunes g_cbpc{};              // what the CBPC sliders show
@@ -24,8 +27,13 @@ namespace UI
 
         // "show on my body": which part the open tab edits this frame
         std::shared_ptr<const PhysicsXml::File> g_overlayFile;
+        RE::FormID                              g_overlayAddon = 0;
         int                                     g_overlayPart = -1;
         bool                                    g_overlayAxes = false;
+
+        Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
+
+        constexpr const char* kVersion = "2.6.0";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -51,42 +59,47 @@ namespace UI
         // Every help text has the same shape: what it is, what turning it up/down does, an example.
         constexpr Help kGravityHelp{ "Real gravity",
             "WHAT IT IS\n"
-            "A pull toward the floor, like in real life. It follows the world, not the body: standing, the part "
-            "hangs toward your feet; lying on your back, it falls toward the floor (sideways onto your chest), "
-            "not toward your feet.\n\n"
-            "Tick the box to use your own value. Unticked, the file's own value is used (shown greyed out).\n\n"
-            "HIGHER: the part is pulled down harder, sits lower and swings down more after a jump.\n"
-            "LOWER: it floats more, as if lighter. 0 = no gravity at all.\n\n"
-            "EXAMPLE: 1.0 = normal Earth gravity. 1.5-2 = clearly heavy, settles low.\n\n"
-            "ABOVE 1: FSMP itself never goes above 1.0. For values above 1 the tuner sets gravity to 1 and makes the part "
-            "heavier by the same amount instead - the same extra drop, with a slightly slower swing.\n\n"
-            "NOTE: gravity fights the springs. If nothing happens, the springs are too strong: "
-            "lower Firmness or raise Let it hang." };
+            "The pull toward the floor. It follows the world, not the body: standing, the part hangs toward your feet; lying on your back, it falls toward the floor.\n"
+            "\n"
+            "Tick the box to use your own value. Unticked, the file's own value is used (shown greyed out). Body files usually use only 0.05-0.15 of real gravity, which is why parts seem to float.\n"
+            "\n"
+            "HIGHER: pulled down harder.  LOWER: floats more. 0 = no gravity.\n"
+            "\n"
+            "EXAMPLE: 1.0 = normal Earth gravity.\n"
+            "\n"
+            "ABOVE 1: FSMP itself never goes above 1.0, so the tuner adds weight instead - the same extra drop, with a slower swing.\n"
+            "\n"
+            "If it stops partway, the part reached its movement limit: raise Range, or use Let it hang, which makes the room by itself." };
         constexpr Help kHangHelp{ "Let it hang",
             "WHAT IT IS\n"
-            "A one-slider shortcut for a natural, hanging drop (like hair). Along the up/down direction only, "
-            "it makes the spring much softer, gives the part more room downward, and turns the file's gravity up "
-            "to full. Side-to-side and forward/back stay as they were.\n\n"
-            "HIGHER: the part drops lower and follows gravity in every pose. It keeps its shape and moves as one piece.\n"
-            "LOWER: back to how the file holds it up. 0 = off.\n\n"
-            "EXAMPLE: 0.3 = a little natural drop. 0.6 = clear hanging. 1.0 = hangs freely, almost only gravity holds it.\n\n"
-            "If it moves sideways instead of down, change the axis under Advanced." };
+            "Pick how far the part hangs down, and the tuner works out the spring strength, gravity and room for it. It finds the real direction of the floor on your body by itself.\n"
+            "\n"
+            "HIGHER: hangs lower and swings slower, in every pose.\n"
+            "LOWER: back to how the file holds it up. 0 = off.\n"
+            "\n"
+            "EXAMPLE: breasts at 0.3 hang about 3 cm lower, at 0.6 about 7 cm, at 1.0 about 11 cm (the tip a bit more). The line under the sliders shows the drop for your body.\n"
+            "\n"
+            "Side-to-side and forward/back firmness stay as they were. Very high values can stretch the skin." };
         constexpr Help kWeightHelp{ "Weight",
             "WHAT IT IS\n"
-            "How heavy the part is (its mass). Same springs + more weight = it sinks further and moves slower, "
-            "exactly like a heavier object on the same spring.\n\n"
-            "HIGHER: sits lower, swings slower and longer, takes more to get it moving and more to stop it.\n"
-            "LOWER: light and quick, follows your movement almost instantly, sits higher.\n\n"
-            "EXAMPLE: x1.5 = fuller, heavier feel when running. x0.6 = light and perky.\n\n"
-            "TIP: 'Real size' (Size tab) can set this for you from how big the part really is." };
+            "How heavy the part is (its mass). On the same springs, twice the weight hangs twice as far down and swings slower.\n"
+            "\n"
+            "HIGHER: sits lower, swings slower and longer, takes more to get it moving.\n"
+            "LOWER: light and quick, sits higher.\n"
+            "\n"
+            "EXAMPLE: x2 = clearly heavier. x0.6 = light and perky.\n"
+            "\n"
+            "GOOD TO KNOW: with the file's low gravity you mostly feel weight in movement. To also see it standing still, tick Real gravity or raise Let it hang.\n"
+            "'Real size' (Size tab) can set the weight for you from how big the part really is." };
         constexpr Help kSagHelp{ "Sag",
             "WHAT IT IS\n"
-            "The resting droop that is built into the physics file: the part's resting point is moved down "
-            "a fixed amount. It's tied to the body, so it always points toward the feet, even when lying down "
-            "(that's why it can look wrong in some poses).\n\n"
-            "HIGHER: rests lower all the time, in every pose.\n"
-            "LOWER: rests closer to the shape you see in BodySlide. x0 = no built-in droop.\n\n"
-            "EXAMPLE: x0.4 + Real gravity 1.0 = natural droop standing that also looks right lying down." };
+            "A fixed droop: the part's resting point is moved down. It's tied to the body, so it points toward the feet even when you lie down.\n"
+            "\n"
+            "HIGHER: rests lower all the time.  LOWER: x0 = the file's built-in droop is gone.\n"
+            "\n"
+            "If your file has no built-in droop for this part, above x1 adds one: x2 = about 1.4 cm lower, x3 = about 2.8 cm. Below x1 does nothing then.\n"
+            "\n"
+            "For a droop that follows real gravity, use Let it hang instead." };
         constexpr Help kCalmHelp{ "Calm",
             "WHAT IT IS\n"
             "How quickly movement dies down after something moves the part (a step, a jump, a hit). "
@@ -96,11 +109,14 @@ namespace UI
             "EXAMPLE: x2 = settles almost at once after you stop running. x0.5 = keeps bouncing for a while." };
         constexpr Help kFirmHelp{ "Firmness",
             "WHAT IT IS\n"
-            "How strongly the part springs back to its shape and position. This is the main thing that holds "
-            "the part up against gravity.\n\n"
-            "HIGHER: firm, moves little, barely sags, snaps back fast.\n"
-            "LOWER: soft, moves a lot, and gravity can pull it down much further.\n\n"
-            "EXAMPLE: x2 = firm and tight. x0.3 = soft. Below x0.2 gravity really starts to show." };
+            "How strongly the part springs back to its place. This is what holds it up against gravity.\n"
+            "\n"
+            "HIGHER: firm, moves little, snaps back fast.\n"
+            "LOWER: soft, moves a lot, gravity pulls it down further.\n"
+            "\n"
+            "EXAMPLE: x0.3 = soft. x2 = tight.\n"
+            "\n"
+            "THE LIMIT: the physics engine never uses more spring strength than fits the part's weight. Many files are already at that limit. Then going above x1 can't make it firmer (you'll see a note below the sliders). Going below x1 always works." };
         constexpr Help kRangeHelp{ "Range",
             "WHAT IT IS\n"
             "How far the part may move away from its resting place, in every direction. It's a hard limit: "
@@ -111,144 +127,105 @@ namespace UI
             "Very high values can stretch the skin around the part." };
         constexpr Help kBounceHelp{ "Bounce",
             "WHAT IT IS\n"
-            "How much the part rebounds when it hits its movement limit or touches something.\n\n"
-            "HIGHER: springy, 'boing' rebound off the limit.\n"
-            "LOWER: soft, dead stop, like landing on a pillow.\n\n"
-            "EXAMPLE: x0.5 = soft and natural. x2 = bouncy, cartoonish." };
+            "How much the part rebounds when it hits its movement limit or touches something.\n"
+            "\n"
+            "HIGHER: springy rebound.  LOWER: soft, dead stop.\n"
+            "\n"
+            "EXAMPLE: x0.5 = soft and natural. x3 = bouncy.\n"
+            "Where your file has 0, going above x1 adds bounce from there." };
 
         // advanced rows: each one says what X, Y and Z do.
         // "Show on my body" draws the real directions on your character: X = red, Y = green, Z = blue.
-#define BPT_AXES "\n\nTHE THREE NUMBERS (see the red/green/blue arrows on your body):\n"
+        // The arrows show where the part goes when a number gets bigger, so the texts can simply talk about arrows.
+#define BPT_AXES "\n\nTHE THREE NUMBERS: X = red arrow, Y = green arrow, Z = blue arrow on your body.\n"
         constexpr const char* kRoomMinusHelp =
-            "WHAT IT IS\nHow far the part may move in the MINUS direction of each arrow before it stops (a hard limit)."
+            "WHAT IT IS\nHow far the part may move AGAINST each arrow (away from where it points) before it stops."
             BPT_AXES
-            "X (red): toward one side.\n"
-            "Y (green): backward, into the body.\n"
-            "Z (blue): DOWN. This is the one that lets it hang lower.\n\n"
-            "HIGHER: more room that way.  LOWER: stops sooner that way.\n\n"
-            "EXAMPLE: X 1, Y 1, Z 2 = same sideways and front/back, but it can drop twice as far down.";
+            "HIGHER: more room that way.  LOWER: stops sooner.\n\n"
+            "EXAMPLE: if the blue arrow points UP, a higher Z here lets the part drop further.\n"
+            "Where the file has 0 (locked), going above x1 opens that direction.";
         constexpr const char* kRoomPlusHelp =
-            "WHAT IT IS\nHow far the part may move in the PLUS direction of each arrow before it stops."
+            "WHAT IT IS\nHow far the part may move ALONG each arrow before it stops."
             BPT_AXES
-            "X (red): toward the other side.\n"
-            "Y (green): forward, away from the body.\n"
-            "Z (blue): UP (how high it bounces when you jump or land).\n\n"
-            "HIGHER: more room that way.  LOWER: stops sooner that way.\n\n"
-            "EXAMPLE: Z 0.5 = bounces up only half as high.";
+            "HIGHER: more room that way.  LOWER: stops sooner.\n\n"
+            "EXAMPLE: if the blue arrow points at the floor, a higher Z here lets the part drop further.\n"
+            "Where the file has 0 (locked), going above x1 opens that direction.";
         constexpr const char* kTiltMinusHelp =
-            "WHAT IT IS\nHow far the part may TURN in the minus direction around each arrow. Turning around an arrow "
-            "means spinning like a wheel on that arrow as its axle."
+            "WHAT IT IS\nHow far the part may TURN around each arrow, one way. Think of the arrow as the axle of a wheel."
             BPT_AXES
-            "X (red axle): tips forward/backward (nodding).\n"
-            "Y (green axle): tips toward one side (rolling).\n"
-            "Z (blue axle): swings left/right (turning, like shaking 'no').\n\n"
             "HIGHER: tips further that way.  LOWER: stays more upright.\n\n"
-            "EXAMPLE: X 2 = tips forward/back more when running.";
+            "EXAMPLE: the axle that points sideways makes it nod up and down.";
         constexpr const char* kTiltPlusHelp =
-            "WHAT IT IS\nHow far the part may TURN in the plus direction around each arrow."
+            "WHAT IT IS\nHow far the part may TURN around each arrow, the other way."
             BPT_AXES
-            "X (red axle): tips forward/backward (the other way).\n"
-            "Y (green axle): tips toward the other side.\n"
-            "Z (blue axle): swings to the other side.\n\n"
             "HIGHER: tips further.  LOWER: stays more upright.";
         constexpr const char* kStiffHelp =
-            "WHAT IT IS\nThe spring strength along each arrow (Firmness, one direction at a time). "
-            "It pulls the part back to its resting place."
+            "WHAT IT IS\nSpring strength along each arrow (Firmness, one direction at a time)."
             BPT_AXES
-            "X (red): how firmly it's held side to side.\n"
-            "Y (green): how firmly it's held front/back.\n"
-            "Z (blue): how firmly it's held UP. Lower Z = gravity pulls it down further.\n\n"
             "HIGHER: holds its place that way.  LOWER: gives way that way.\n\n"
-            "EXAMPLE: X 1, Y 1, Z 0.2 = drops down a lot under gravity, but sways sideways the same as before.";
+            "EXAMPLE: lower only the arrow that points up or down: it drops more under gravity but sways sideways the same.";
         constexpr const char* kTiltStiffHelp =
             "WHAT IT IS\nHow strongly it is turned back to its original angle, around each arrow."
             BPT_AXES
-            "X (red axle): resists tipping forward/back.\n"
-            "Y (green axle): resists tipping to the sides.\n"
-            "Z (blue axle): resists swinging left/right.\n\n"
-            "HIGHER: keeps pointing the way it was modeled.  LOWER: tips and droops more easily.\n\n"
-            "EXAMPLE: lower X if the part drops but keeps pointing straight forward unnaturally.";
+            "HIGHER: keeps pointing the way it was modeled.  LOWER: tips and droops more easily.";
         constexpr const char* kSpringDampHelp =
             "WHAT IT IS\nHow quickly movement along each arrow settles (Calm, one direction at a time)."
             BPT_AXES
-            "X (red): side-to-side sway.\n"
-            "Y (green): front/back sway.\n"
-            "Z (blue): up/down bounce.\n\n"
             "HIGHER: that movement stops sooner.  LOWER: keeps going longer.\n\n"
-            "EXAMPLE: Z 2 = up/down bounce dies quickly, side sway stays lively.";
+            "EXAMPLE: raise only the up/down arrow: the bounce dies quickly, side sway stays lively.";
         constexpr const char* kTiltDampHelp =
-            "WHAT IT IS\nHow quickly turning/rocking around each arrow settles."
+            "WHAT IT IS\nHow quickly rocking around each arrow settles."
             BPT_AXES
-            "X (red axle): forward/back rocking.\n"
-            "Y (green axle): side rocking.\n"
-            "Z (blue axle): left/right swinging.\n\n"
             "HIGHER: stops rocking sooner.  LOWER: rocks longer.";
         constexpr const char* kRestOffsetHelp =
-            "WHAT IT IS\nMoves where the part rests, in game units (1 unit = about 1.4 cm). It's fixed to the body like Sag, "
-            "so it doesn't care how you are lying."
+            "WHAT IT IS\nMoves where the part rests, in game units (1 unit = about 1.4 cm). It's fixed to the body, so it doesn't care how you are lying."
             BPT_AXES
-            "X (red): minus = one side, plus = other side.\n"
-            "Y (green): minus = back into the body, plus = further forward.\n"
-            "Z (blue): minus = rests LOWER, plus = rests higher.\n\n"
-            "EXAMPLE: X 0, Y 0.5, Z -1.5 = sits a bit further forward and about 2 cm lower.";
+            "PLUS: rests further ALONG that arrow.  MINUS: the other way.\n\n"
+            "EXAMPLE: blue arrow points at the floor and Z is +1.5 = rests about 2 cm lower.";
         constexpr const char* kRestAngleHelp =
-            "WHAT IT IS\nTurns the resting position, in radians (0.1 = about 6 degrees)."
+            "WHAT IT IS\nTurns the resting position around each arrow, in radians (0.1 = about 6 degrees)."
             BPT_AXES
-            "X (red axle): points more down (one sign) or more up (other sign).\n"
-            "Y (green axle): tilts toward one side.\n"
-            "Z (blue axle): turns to point more outward or inward.\n\n"
-            "EXAMPLE: X +0.15 = points a little more down (if it goes up instead, use -0.15).";
+            "If it turns the wrong way, use the opposite sign.\n\nEXAMPLE: 0.15 on the sideways axle = points a little more up or down.\n"
+            "It only shows if there is Tilt room for it.";
         constexpr const char* kLinBounceHelp =
             "WHAT IT IS\nHow much it rebounds when it hits its movement limit, per arrow."
             BPT_AXES
-            "X (red): rebound at the side limits.\n"
-            "Y (green): rebound at the front/back limits.\n"
-            "Z (blue): rebound at the top and bottom limits.\n\n"
-            "HIGHER: springs back off the limit.  LOWER: soft stop.\n\n"
-            "EXAMPLE: Z 0.3 = no 'boing' when it reaches the bottom.";
+            "HIGHER: springs back off the limit.  LOWER: soft stop.";
         constexpr const char* kAngBounceHelp =
             "WHAT IT IS\nHow much it rebounds when it reaches its tilt limit, around each arrow."
             BPT_AXES
-            "X: forward/back tilt limit.  Y: side tilt limit.  Z: left/right swing limit.\n\n"
             "HIGHER: springs back.  LOWER: soft stop.";
         constexpr const char* kInertiaHelp =
-            "WHAT IT IS\nHow hard it is to start or stop the part turning, around each arrow (resistance to rotation)."
+            "WHAT IT IS\nHow hard it is to start or stop the part turning (resistance to rotation)."
             BPT_AXES
-            "X (red axle): forward/back tipping.\n"
-            "Y (green axle): side tipping.\n"
-            "Z (blue axle): left/right swinging.\n\n"
-            "HIGHER: turns slowly and steadily, like something heavy.  LOWER: twists and flicks quickly.\n\n"
-            "EXAMPLE: all three at 2 = smoother, slower rocking when you turn around.";
+            "Here the arrows are the bone's own directions.\n"
+            "HIGHER: turns slowly and steadily, like something heavy.  LOWER: twists and flicks quickly.";
         constexpr const char* kComHelp =
-            "WHAT IT IS\nMoves the bone's balance point (center of mass), in game units. Like moving the weight on a pendulum."
+            "WHAT IT IS\nMoves the bone's balance point, in game units. Like moving the weight on a pendulum: the further away, the more it swings and tips."
             BPT_AXES
-            "X (red): moves the weight to one side - it leans and swings more that way.\n"
-            "Y (green): plus = weight further out front: swings and droops more when tipped. Minus = steadier.\n"
-            "Z (blue): minus = weight sits lower in the part: hangs and sways more naturally.\n\n"
-            "EXAMPLE: X 0, Y 0.5, Z -1 = heavier, more natural swing.";
+            "Here the numbers use the bone's own directions, which can differ from the arrows. Try small steps like 0.5.";
         constexpr const char* kFrictionHelp =
-            "WHAT IT IS\nHow much it grips instead of sliding when it touches something (arm, other body, clothes). One number, no direction.\n\n"
-            "HIGHER: sticks and drags along.  LOWER: slides off easily.";
+            "WHAT IT IS\nHow much it grips instead of sliding when it touches something. One number, no direction.\n\n"
+            "HIGHER: sticks and drags along.  LOWER: slides off easily.\nWhere your file has 0, going above x1 adds friction.";
         constexpr const char* kRollingHelp =
             "WHAT IT IS\nResistance to rolling along a surface it touches. One number.\n\n"
-            "HIGHER: doesn't roll, stays put.  LOWER: rolls over surfaces more easily.";
+            "HIGHER: doesn't roll, stays put.  LOWER: rolls more easily.\nWhere your file has 0, going above x1 adds it.";
         constexpr const char* kMarginHelp =
-            "WHAT IT IS\nAn invisible cushion around this part's collision. One number.\n\n"
-            "HIGHER: touches things sooner, sinks into arms and bodies less (can look like it floats a bit).\n"
-            "LOWER: closer contact, may sink in more.\n\n"
+            "WHAT IT IS\nMultiplies the invisible collision cushion for the skin of these bones. One number.\n\n"
+            "HIGHER: touches things sooner, sinks in less.  LOWER: closer contact.\n\n"
             "EXAMPLE: 3 = hands rest on the surface instead of sinking in.";
 #undef BPT_AXES
 
         // size
         constexpr Help kSizeHelp{ "Real size",
             "WHAT IT IS\n"
-            "Measures how big each part really is, from the actual body mesh in game (BodySlide preset + RaceMenu "
-            "morphs + weight slider together), and makes bigger parts heavier.\n\n"
-            "In real life gravity pulls everything the same. Bigger parts drop more because they are heavier "
-            "while the tissue holding them is about the same. This copies exactly that: it raises Weight with "
-            "the size, and gives a bit more movement room so big parts don't hit their limits.\n\n"
-            "EXAMPLE: twice the volume of 'normal' = twice the weight: sits lower, swings slower.\n"
-            "Smaller than normal = lighter and perkier." };
+            "Measures how big each part really is on your character - the real skin in game, with your BodySlide preset, RaceMenu sliders and weight - and makes bigger parts heavier.\n"
+            "\n"
+            "In real life gravity pulls everything the same, but bigger parts are heavier, so they hang lower and swing slower. Twice the volume = twice the weight. Movement room grows with the size too.\n"
+            "\n"
+            "EXAMPLE: 'normal' is 1.0 litre for both breasts together. If yours measure 2.0 litres, they get x2 weight.\n"
+            "\n"
+            "You see the most of it together with Real gravity or Let it hang." };
         constexpr Help kEffectHelp{ "Size effect",
             "WHAT IT IS\n"
             "How strongly size changes the weight.\n\n"
@@ -258,11 +235,12 @@ namespace UI
             "EXAMPLE: 0.5 = twice the volume gives about 1.4x the weight." };
         constexpr Help kNormalHelp{ "Normal size",
             "WHAT IT IS\n"
-            "The size that counts as x1. Everything is compared to it.\n\n"
-            "Press the button when your character has a body shape you'd call 'average'. "
-            "Bigger than that becomes heavier, smaller becomes lighter. NPCs are compared to the same normal, "
-            "so a bigger NPC gets more weight than a smaller one.\n\n"
-            "The first time it's set automatically to your shape at that moment." };
+            "The volume that counts as x1. Bigger than that gets heavier, smaller gets lighter. NPCs are compared to the same numbers.\n"
+            "\n"
+            "Breasts start at 1000 ml for both together: about the median of real women in medical 3D scans (515 ml each).\n"
+            "For the other parts there is no good real-life number for exactly this patch of skin, so the first measurement of your own body is used.\n"
+            "\n"
+            "Change a number to whatever you call normal, or press the button to use your shape right now." };
 
         // ---------------- presets ----------------
         struct Preset
@@ -289,16 +267,16 @@ namespace UI
 
         const std::array<Preset, 6> kPresets{ {
             { "Original", "Exactly what the physics file has.", PartTune{} },
-            { "Natural gravity", "Real gravity, less built-in droop. Looks right standing and lying down.",
-                MakePreset(true, 1.0f, 1.0f, 0.4f, 1.3f, 0.5f, 1.4f, 1.0f, 0.0f) },
+            { "Natural gravity", "Hangs a little, like in real life. Looks right standing and lying down.",
+                MakePreset(false, 0.5f, 1.0f, 1.0f, 1.2f, 1.0f, 1.0f, 1.0f, 0.3f) },
             { "Heavy & calm", "Heavier, hangs lower, settles quickly. Little jiggle.",
-                MakePreset(true, 1.2f, 1.5f, 0.5f, 1.8f, 0.45f, 1.6f, 0.6f, 0.2f) },
+                MakePreset(false, 0.5f, 1.5f, 1.0f, 1.8f, 1.0f, 1.0f, 0.6f, 0.55f) },
             { "Hanging (hair-like)", "Drops as a whole and follows gravity in every pose.",
-                MakePreset(true, 1.5f, 1.3f, 0.2f, 1.6f, 0.6f, 1.8f, 0.5f, 0.8f) },
+                MakePreset(false, 0.5f, 1.0f, 1.0f, 1.4f, 0.5f, 1.2f, 0.5f, 1.0f) },
             { "Firm", "Holds its shape, moves little.",
-                MakePreset(true, 0.4f, 1.0f, 0.8f, 1.3f, 1.8f, 0.75f, 0.8f, 0.0f) },
+                MakePreset(false, 0.5f, 1.0f, 1.0f, 1.4f, 1.8f, 0.7f, 0.8f, 0.0f) },
             { "Soft & bouncy", "Light, soft and lively.",
-                MakePreset(false, 0.5f, 0.9f, 1.0f, 0.6f, 0.6f, 1.3f, 1.5f, 0.0f) },
+                MakePreset(false, 0.5f, 0.9f, 1.0f, 0.6f, 0.4f, 1.4f, 1.5f, 0.1f) },
         } };
 
         // ---------------- small helpers ----------------
@@ -527,7 +505,7 @@ namespace UI
         }
 
         // ---------------- advanced SMP settings ----------------
-        void AdvancedSection(PartTune& t)
+        void AdvancedSection(PartTune& t, const Axis3& a_down)
         {
             auto& a = t.adv;
             const char* mulFmt = "x%.2f";
@@ -541,16 +519,29 @@ namespace UI
             TextColored(ImVec4{ 0.45f, 0.65f, 1.0f, 1.0f }, "%s", "Z = blue arrow");
             SameLine();
             TextDisabled("%s", "(drawn on your character)");
+            // which number makes it hang lower, measured on this body
+            {
+                std::string text;
+                const char* names[3] = { "X", "Y", "Z" };
+                for (int i = 0; i < 3; ++i) {
+                    if (std::abs(a_down[i]) > 0.5f) {
+                        text += std::format("{}{} {}", text.empty() ? "" : ", ", names[i], a_down[i] > 0 ? "along the arrow" : "against the arrow");
+                    }
+                }
+                if (!text.empty()) {
+                    TextColored(kGreen, "Down to the floor, on your body: %s", text.c_str());
+                }
+            }
             HelpMarker("The arrows", "With 'Show on my body' on (Settings tab), each physics bone of this part gets a dot on your real "
                                      "character, and while Advanced is open, three arrows: red = X, green = Y, blue = Z. They show the "
                                      "exact directions these numbers use on YOUR body.\n\n"
-                                     "On 3BA they usually point: X sideways, Y forward, Z up. Other bodies can differ - trust the arrows.\n\n"
+                                     "An arrow shows where the part goes when that number gets bigger.\n\n"
                                      "Moving numbers (room, stiffness, offset...) work ALONG an arrow. Turning numbers (tilt...) work AROUND "
                                      "an arrow, like a wheel spinning on it as its axle.");
 
             SeparatorText("Movement room");
-            AxisRow("##lower", "Room - (down/back/left)", kRoomMinusHelp, a.lowerLimit, 0.05f, 6.0f, mulFmt, kLog);
-            AxisRow("##upper", "Room + (up/fwd/right)", kRoomPlusHelp, a.upperLimit, 0.05f, 6.0f, mulFmt, kLog);
+            AxisRow("##lower", "Room against the arrow", kRoomMinusHelp, a.lowerLimit, 0.05f, 6.0f, mulFmt, kLog);
+            AxisRow("##upper", "Room along the arrow", kRoomPlusHelp, a.upperLimit, 0.05f, 6.0f, mulFmt, kLog);
             AxisRow("##angLower", "Tilt room -", kTiltMinusHelp, a.angLowerLimit, 0.05f, 6.0f, mulFmt, kLog);
             AxisRow("##angUpper", "Tilt room +", kTiltPlusHelp, a.angUpperLimit, 0.05f, 6.0f, mulFmt, kLog);
 
@@ -577,31 +568,34 @@ namespace UI
             OneRow("##rolling", "Rolling friction", kRollingHelp, a.rollingFriction, 0.0f, 5.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
             OneRow("##margin", "Collision padding", kMarginHelp, a.marginMultiplier, 0.0f, 10.0f, mulFmt, ImGuiSliderFlags_AlwaysClamp);
 
-            SeparatorText("Let it hang axis");
-            Label("Axis", 12.0f);
-            bool axisChanged = RadioButton("X##hangX", &t.hangAxis, 0);
+            SeparatorText("Direction of Let it hang");
+            Label("Direction", 12.0f);
+            bool axisChanged = RadioButton("Automatic##hangA", &t.hangAxis, -1);
+            SameLine();
+            axisChanged |= RadioButton("X##hangX", &t.hangAxis, 0);
             SameLine();
             axisChanged |= RadioButton("Y##hangY", &t.hangAxis, 1);
             SameLine();
-            axisChanged |= RadioButton("Z (up/down)##hangZ", &t.hangAxis, 2);
+            axisChanged |= RadioButton("Z##hangZ", &t.hangAxis, 2);
             if (axisChanged) {
                 g_changed = true;
             }
-            HelpMarker("Let it hang axis", "WHAT IT IS\nWhich direction is 'down' for these bones, so Let it hang softens the right one.\n\n"
-                                                         "For 3BA it's Z. If Let it hang makes the part swing sideways or forward instead of dropping, try Y, then X.");
+            HelpMarker("Direction of Let it hang", "WHAT IT IS\nAutomatic measures on your standing body which way the floor is. Leave it there.\n\n"
+                                                   "Only if a part clearly hangs in the wrong direction, pick the arrow that points up or down.");
 
             Spacing();
             if (SmallButton("Reset advanced")) {
                 a = Advanced{};
-                t.hangAxis = 2;
+                t.hangAxis = -1;
                 g_changed = true;
             }
         }
 
         // ---------------- one SMP body part tab ----------------
-        void PartTab(Part a_part, const PhysicsXml::PartInfo& a_info, const Tuner::Snapshot& a_snap)
+        void PartTab(Part a_part, const PhysicsXml::PartInfo& a_info, const Tuner::Snapshot& a_snap, const Tuner::View& a_view)
         {
-            auto& t = g_working.parts[static_cast<int>(a_part)];
+            const int partIndex = static_cast<int>(a_part);
+            auto&     t = Edit().parts[partIndex];
             g_overlayPart = static_cast<int>(a_part);
 
             ImVec2 avail{};
@@ -681,16 +675,40 @@ namespace UI
 
                 SliderRow("##hang", kHangHelp, &t.hang, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
                 SliderRow("##weight", kWeightHelp, &t.weight, 0.1f, 10.0f, "x%.2f", kLog);
-                SliderRow("##sag", kSagHelp, &t.sag, 0.0f, 3.0f, "x%.2f", ImGuiSliderFlags_AlwaysClamp);
+                SliderRow("##sag", kSagHelp, &t.sag, 0.0f, 5.0f, "x%.2f", ImGuiSliderFlags_AlwaysClamp);
                 SliderRow("##calm", kCalmHelp, &t.calm, 0.1f, 10.0f, "x%.2f", kLog);
                 SliderRow("##firmness", kFirmHelp, &t.firmness, 0.01f, 10.0f, "x%.2f", kLog);
                 SliderRow("##range", kRangeHelp, &t.range, 0.1f, 6.0f, "x%.2f", kLog);
                 SliderRow("##bounce", kBounceHelp, &t.bounce, 0.0f, 4.0f, "x%.2f", ImGuiSliderFlags_AlwaysClamp);
 
-                if (g_working.size.enabled && a_snap.hasMeasured && a_snap.measured[static_cast<int>(a_part)] > 0.0) {
-                    const int idx = static_cast<int>(a_part);
-                    TextDisabled("Real size: x%.2f of normal -> weight x%.2f, room x%.2f (Size tab)",
-                        a_snap.scale.ratio[idx], a_snap.scale.mass[idx], a_snap.scale.room[idx]);
+                // ---- what it does on your body ----
+                Spacing();
+                const auto& before = a_view.dropFile[partIndex];
+                const auto& after = a_view.dropNow[partIndex];
+                if (after.known) {
+                    const float cm = PhysicsXml::kCmPerUnit;
+                    TextColored(kGreen, "Hangs about %.1f cm", after.units * cm);
+                    SameLine();
+                    TextDisabled("(original file: %.1f cm)", before.units * cm);
+                    HelpMarker("Hangs about",
+                        "WHAT IT IS\nHow far the lowest bone of this part rests below its modeled place, standing still. It's calculated from the "
+                        "values on your character right now, the same way the physics engine balances gravity and springs. "
+                        "Collisions with other shapes are not included.\n\n"
+                        "It updates when a change has been applied.");
+                    if (after.atLimit && t.hang <= 0.0f) {
+                        TextColored(kYellow, "%s", "It rests on its movement limit: more gravity or weight can't pull it lower. Raise Range or Let it hang.");
+                    }
+                }
+                if (a_view.capped[partIndex] > 0 && t.firmness >= 1.0f && t.hang <= 0.0f) {
+                    TextDisabled("%d of %d springs already pull as hard as the engine allows: Firmness above x1 won't add much.",
+                        a_view.capped[partIndex], a_info.genericSprings);
+                }
+                if (!a_info.hasSag && t.sag < 1.0f) {
+                    TextDisabled("%s", "Sag below x1 does nothing here: your file has no built-in droop for this part.");
+                }
+                if (Edit().size.enabled && a_snap.measured[partIndex] > 0.0) {
+                    TextDisabled("Real size: %.0f ml = x%.2f of normal -> weight x%.2f, room x%.2f (Size tab)",
+                        a_snap.measured[partIndex], a_snap.scale.ratio[partIndex], a_snap.scale.mass[partIndex], a_snap.scale.room[partIndex]);
                 }
 
                 Spacing();
@@ -702,7 +720,7 @@ namespace UI
                 Spacing();
                 if (CollapsingHeader("Advanced - every SMP setting", 0)) {
                     g_overlayAxes = true;
-                    AdvancedSection(t);
+                    AdvancedSection(t, a_view.downOf[partIndex]);
                 }
             }
             EndChild();
@@ -713,7 +731,6 @@ namespace UI
             EndChild();
         }
 
-        // ---------------- collision tab ----------------
         // ---------------- collision tab ----------------
         bool SameTag(const std::string& a, const std::string& b)
         {
@@ -784,16 +801,16 @@ namespace UI
 
         ShapeTune TuneOf(const std::string& a_name)
         {
-            const auto it = g_working.shapes.find(a_name);
-            return it != g_working.shapes.end() ? it->second : ShapeTune{};
+            const auto it = Edit().shapes.find(a_name);
+            return it != Edit().shapes.end() ? it->second : ShapeTune{};
         }
 
         void StoreTune(const std::string& a_name, const ShapeTune& a_tune)
         {
             if (a_tune == ShapeTune{}) {
-                g_working.shapes.erase(a_name);
+                Edit().shapes.erase(a_name);
             } else {
-                g_working.shapes[a_name] = a_tune;
+                Edit().shapes[a_name] = a_tune;
             }
         }
 
@@ -856,12 +873,12 @@ namespace UI
             float _width = 0, _spacing = 0, _used = 0;
         };
 
-        void CollisionTab(const PhysicsXml::File& a_file, const Tuner::Snapshot& a_snap)
+        void CollisionTab(const PhysicsXml::File& a_file, const Tuner::View& a_snap)
         {
             // your file's shapes + the collision meshes you added yourself
             std::vector<PhysicsXml::ShapeInfo> shapes = a_file.shapes;
             std::vector<std::string>           extraNames;
-            for (const auto& extra : g_working.extraShapes) {
+            for (const auto& extra : Edit().extraShapes) {
                 if (std::ranges::any_of(a_file.shapes, [&](const auto& s2) { return SameTag(s2.name, extra.mesh); })) {
                     continue;
                 }
@@ -876,10 +893,10 @@ namespace UI
             }
             auto isExtra = [&](const std::string& a_name) { return std::ranges::any_of(extraNames, [&](const auto& n) { return SameTag(n, a_name); }); };
 
-            static bool askedOnce = false;
-            if (!askedOnce) {
-                askedOnce = true;
-                Tuner::InspectShapes(extraNames);
+            static const PhysicsXml::File* askedFor[Tuner::kChannels]{};
+            if (askedFor[g_channel] != &a_file) {
+                askedFor[g_channel] = &a_file;
+                Tuner::InspectShapes(extraNames, g_channel);
             }
 
             TextWrapped("%s",
@@ -893,7 +910,7 @@ namespace UI
             // ---------------- what each shape is ----------------
             SeparatorText("Shapes in your physics file");
             if (SmallButton("Check my character again")) {
-                Tuner::InspectShapes(extraNames);
+                Tuner::InspectShapes(extraNames, g_channel);
             }
             SetItemTooltip("%s", "Looks at your character's meshes to see what each shape really contains (after equipping or RaceMenu, check again).");
             if (BeginTable("##shapes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
@@ -945,6 +962,9 @@ namespace UI
 
             // ---------------- the important warning ----------------
             for (const auto& r : a_snap.shapeReports) {
+                if (isExtra(r.name)) {
+                    continue;  // your own meshes get their own, more exact check below
+                }
                 if (r.found && r.moves && r.vertices > 3000) {
                     TextColored(kYellow, "'%s' is a big mesh (%u points) that contains %s - most likely your whole body. "
                                          "Those parts can't collide with the rest of that same mesh.",
@@ -977,10 +997,10 @@ namespace UI
                 const bool taken = std::ranges::any_of(shapes, [&](const auto& s2) { return SameTag(s2.name, name); });
                 BeginDisabled(name.empty() || taken);
                 if (Button("Add")) {
-                    g_working.extraShapes.push_back({ name });
+                    Edit().extraShapes.push_back({ name });
                     g_changed = true;
                     extraNames.push_back(name);
-                    Tuner::InspectShapes(extraNames);
+                    Tuner::InspectShapes(extraNames, g_channel);
                 }
                 EndDisabled();
                 if (taken && !name.empty()) {
@@ -1044,21 +1064,40 @@ namespace UI
                 std::string header = extra ? std::format("{}  (added by you)", shape.name)
                                            : std::format("{}  ({})", shape.name, shape.tags.empty() ? std::string("no tag") : shape.tags.front());
                 if (extra && CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
-                    auto it = std::ranges::find_if(g_working.extraShapes, [&](const ExtraShape& e) { return SameTag(e.mesh, shape.name); });
-                    if (it != g_working.extraShapes.end()) {
+                    auto it = std::ranges::find_if(Edit().extraShapes, [&](const ExtraShape& e) { return SameTag(e.mesh, shape.name); });
+                    if (it != Edit().extraShapes.end()) {
                         const BodySize::ShapeReport* report = nullptr;
                         for (const auto& r : a_snap.shapeReports) {
                             if (SameTag(r.name, shape.name)) {
                                 report = &r;
                             }
                         }
+                        bool problem = false;
                         if (report && !report->found) {
-                            TextColored(kRed, "%s", "Not found on your character. Check the exact name, that it's inside the .nif shown above, and that you rebuilt in BodySlide.");
-                        } else if (report && report->moves) {
-                            TextColored(kRed, "It still has weights on moving bones (%s). Remove those bones from it in Outfit Studio - "
-                                              "a collision mesh must not move by itself.", PartsText(*report).c_str());
-                        } else if (report) {
-                            TextColored(kGreen, "%s", "Found on your character and fixed to the skeleton. Good.");
+                            problem = true;
+                            TextColored(kRed, "%s", "1) Not found on your character. Check the exact name (capital letters), and that you built it in BodySlide.");
+                        }
+                        if (report && report->found && report->itemChecked && !report->inItem) {
+                            problem = true;
+                            TextColored(kRed, "%s", "WRONG FILE: the mesh is on your character, but not inside the physics item, so SMP can't see it "
+                                                    "(it is probably in your body). Put it into this file instead:");
+                            TextColored(kYellow, "meshes\\%s", a_snap.physicsModel.c_str());
+                            TextDisabled("%s", "In BodySlide, pick the project whose output path (bottom of the window) shows that file. See guide step 2.");
+                        }
+                        if (report && report->moves) {
+                            problem = true;
+                            std::string bones;
+                            for (const auto& b : report->movingBones) {
+                                bones += (bones.empty() ? "" : ", ") + b;
+                            }
+                            TextColored(kRed, "%s", "It still follows bones that move by physics. In Outfit Studio, remove THESE bones from this mesh "
+                                                    "(guide step 5):");
+                            PushTextWrapPos(0.0f);
+                            TextColored(kYellow, "%s", bones.c_str());
+                            PopTextWrapPos();
+                        }
+                        if (report && !problem) {
+                            TextColored(kGreen, "%s", "Found inside the physics item and fixed to the skeleton. Good.");
                         }
 
                         int kind = it->perVertex ? 1 : 0;
@@ -1089,8 +1128,8 @@ namespace UI
                         }
                         if (SmallButton("Remove this mesh")) {
                             const auto name = it->mesh;
-                            g_working.extraShapes.erase(it);
-                            g_working.shapes.erase(name);
+                            Edit().extraShapes.erase(it);
+                            Edit().shapes.erase(name);
                             g_changed = true;
                             PopID();
                             break;
@@ -1171,9 +1210,163 @@ namespace UI
 
             Spacing();
             if (SmallButton("Reset collision")) {
-                g_working.shapes.clear();
+                Edit().shapes.clear();
                 g_changed = true;
             }
+        }
+
+        // ---------------- XML editor: single values ----------------
+        void XmlTab(const PhysicsXml::File& a_file)
+        {
+            static int  bone[Tuner::kChannels]{};
+            static int  spring[Tuner::kChannels]{};
+            static bool springs[Tuner::kChannels]{};
+            static char filter[48] = "";
+            auto&       raw = Edit().raw;
+
+            TextWrapped("%s", "For experts: every number of every bone and spring in your physics file. A value you type here is used exactly as it is, "
+                              "on top of all sliders. Your file on disk stays untouched.");
+            if (!raw.empty()) {
+                TextColored(kYellow, "%d single values are changed.", static_cast<int>(raw.size()));
+                SameLine();
+                if (SmallButton("Put all back")) {
+                    raw.clear();
+                    g_changed = true;
+                }
+            }
+            int kind = springs[g_channel] ? 1 : 0;
+            RadioButton("Bones", &kind, 0);
+            SameLine();
+            RadioButton("Springs", &kind, 1);
+            springs[g_channel] = kind == 1;
+            SameLine(0.0f, GetFontSize() * 2.0f);
+            SetNextItemWidth(GetFontSize() * 10.0f);
+            InputText("Search", filter, sizeof(filter), 0, nullptr, nullptr);
+
+            const auto  count = static_cast<int>(kind ? a_file.springs.size() : a_file.bones.size());
+            if (count == 0) {
+                TextDisabled("%s", "Nothing of this kind in your file.");
+                return;
+            }
+            auto&       selected = kind ? spring[g_channel] : bone[g_channel];
+            selected = std::clamp(selected, 0, count - 1);
+            auto nameOf = [&](int i) {
+                return kind ? std::format("{}. {} -> {}", i + 1, a_file.springs[i].bodyB, a_file.springs[i].bodyA) :
+                              std::format("{}{}", a_file.bones[i].name, a_file.bones[i].dynamic ? "" : "  (fixed)");
+            };
+            const auto needle = LowerCopy(Trim(filter));
+            Label(kind ? "Spring" : "Bone", 8.0f);
+            if (BeginCombo("##which", nameOf(selected).c_str())) {
+                for (int i = 0; i < count; ++i) {
+                    const auto name = nameOf(i);
+                    if (!needle.empty() && LowerCopy(name).find(needle) == std::string::npos) {
+                        continue;
+                    }
+                    PushID(i);
+                    if (Selectable(name.c_str(), i == selected)) {
+                        selected = i;
+                    }
+                    PopID();
+                }
+                EndCombo();
+            }
+            HelpMarker("Bones and springs",
+                "BONE: a point that moves the skin around it. Fixed bones follow your skeleton and don't move by physics.\n"
+                "SPRING: ties a moving bone (right) to another bone (left): how far it may go and how strongly it's pulled back.\n\n"
+                "Type in Search to shorten the list, for example 'breast' or 'L '.");
+
+            const auto values = kind ? PhysicsXml::SpringValues(a_file, selected) : PhysicsXml::BoneValues(a_file, selected);
+            if (BeginTable("##values", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+                TableSetupColumn("Value");
+                TableSetupColumn("In your file");
+                TableSetupColumn("Yours");
+                TableSetupColumn("");
+                TableHeadersRow();
+                for (const auto& v : values) {
+                    PushID(v.key.c_str());
+                    TableNextRow();
+                    TableNextColumn();
+                    AlignTextToFramePadding();
+                    Text("%s", v.label.c_str());
+                    TableNextColumn();
+                    TextDisabled("%.6g", v.value);
+                    TableNextColumn();
+                    auto  it = raw.find(v.key);
+                    float shown = it != raw.end() ? it->second : v.value;
+                    SetNextItemWidth(-1.0f);
+                    if (InputFloat("##v", &shown, 0.0f, 0.0f, "%.5g", 0)) {
+                        raw[v.key] = shown;
+                    }
+                    if (IsItemDeactivatedAfterEdit()) {
+                        g_changed = true;
+                    }
+                    TableNextColumn();
+                    if (raw.contains(v.key) && SmallButton("Undo")) {
+                        raw.erase(v.key);
+                        g_changed = true;
+                    }
+                    PopID();
+                }
+                EndTable();
+            }
+            TextDisabled("%s", "gravity-factor only works from 0 to 1. Changing the frame or 'basis' values can fling parts away: Undo fixes it.");
+        }
+
+        // the tabs of one physics file: parts, collision, XML
+        void FileTabs(const Tuner::Snapshot& a_snap, const Tuner::View& a_view)
+        {
+            for (int i = 0; i < kPartCount; ++i) {
+                const auto& info = a_view.file->parts[i];
+                if (info.bones == 0) {
+                    continue;
+                }
+                if (BeginTabItem(PartName(static_cast<Part>(i)), nullptr, 0)) {
+                    PushID(i);
+                    PartTab(static_cast<Part>(i), info, a_snap, a_view);
+                    PopID();
+                    EndTabItem();
+                }
+            }
+            if (!a_view.file->shapes.empty() && BeginTabItem("Collision", nullptr, 0)) {
+                CollisionTab(*a_view.file, a_view);
+                EndTabItem();
+            }
+        }
+
+        void   StatusLine(const Tuner::View& a_view);
+        double SecondsNow();
+
+        // ---------------- SOFTBODY ----------------
+        void SoftbodyTab(const Tuner::Snapshot& a_snap)
+        {
+            const auto& view = a_snap.soft;
+            if (!view.file) {
+                Spacing();
+                TextColored(kYellow, "SOFTBODY is installed (%s), but its body isn't on your character right now.", a_snap.softPlugin.c_str());
+                TextWrapped("%s", "Switch it on in SOFTBODY's own menu (MCM). As soon as its physics is on your character, its settings open here by themselves - "
+                                  "that can take up to 15 seconds.");
+                if (Button("Look now")) {
+                    Tuner::Rescan();
+                }
+                return;
+            }
+            g_channel = Tuner::kSoftbody;
+            g_overlayFile = view.file;
+            g_overlayAddon = view.addonID;
+            StatusLine(view);
+            TextDisabled("%s", "SOFTBODY builds each part from many small bones instead of one or three. The sliders change all of them together, "
+                               "so its soft look stays. These values are saved separately from your normal body.");
+            if (BeginTabBar("##softparts", 0)) {
+                FileTabs(a_snap, view);
+                if (BeginTabItem("XML editor", nullptr, 0)) {
+                    XmlTab(*view.file);
+                    EndTabItem();
+                }
+                EndTabBar();
+            }
+            g_softChanged = g_changed;
+            g_changed = false;
+            g_channel = Tuner::kBody;
         }
 
         // ---------------- CBPC tab ----------------
@@ -1292,7 +1485,7 @@ namespace UI
         // ---------------- real size tab ----------------
         void SizeTab(const Tuner::Snapshot& a_snap)
         {
-            TextWrapped("%s", "Bigger body parts get heavier, smaller ones lighter, measured from the real body in game.");
+            TextWrapped("%s", "Bigger body parts get heavier, smaller ones lighter, measured in millilitres on your real body in game.");
             Spacing();
 
             if (Checkbox("Scale weight with real size", &g_working.size.enabled)) {
@@ -1311,29 +1504,57 @@ namespace UI
 
             Spacing();
             if (!a_snap.hasMeasured) {
-                TextWrapped("%s", "Not measured yet. It's measured every time the tuning is put on your character, or press Measure now.");
-            } else if (BeginTable("##sizes", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
-                TableSetupColumn("Part");
-                TableSetupColumn("Size vs normal");
-                TableSetupColumn("Weight");
-                TableSetupColumn("Room");
+                TextWrapped("%s", "Not measured yet. Press Measure now.");
+            } else if (BeginTable("##sizes", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+                TableSetupColumn("Part (both sides)");
+                TableSetupColumn("Yours");
+                TableSetupColumn("Normal (ml)");
+                TableSetupColumn("Size");
+                TableSetupColumn("Effect");
                 TableHeadersRow();
+                static BodySize::Sizes editing{};
+                static int             editingRow = -1;
                 for (int i = 0; i < kPartCount; ++i) {
                     if (a_snap.measured[i] <= 0.0) {
                         continue;
                     }
+                    PushID(i);
                     TableNextRow();
                     TableNextColumn();
+                    AlignTextToFramePadding();
                     Text("%s", PartName(static_cast<Part>(i)));
+                    TableNextColumn();
+                    Text("%.0f ml", a_snap.measured[i]);
+                    TableNextColumn();
+                    if (editingRow != i) {
+                        editing[i] = a_snap.normal[i];
+                    }
+                    float normal = static_cast<float>(editing[i]);
+                    SetNextItemWidth(-1.0f);
+                    if (InputFloat("##normal", &normal, 0.0f, 0.0f, "%.0f", 0)) {
+                        editing[i] = normal;
+                        editingRow = i;
+                    }
+                    if (IsItemDeactivatedAfterEdit()) {
+                        auto all = a_snap.normal;
+                        all[i] = std::clamp(editing[i], 1.0, 100000.0);
+                        Tuner::SetNormalSize(all);
+                        editingRow = -1;
+                        g_changed = g_working.size.enabled;
+                    }
                     TableNextColumn();
                     Text("x%.2f", a_snap.scale.ratio[i]);
                     TableNextColumn();
-                    Text("x%.2f", a_snap.scale.mass[i]);
-                    TableNextColumn();
-                    Text("x%.2f", a_snap.scale.room[i]);
+                    if (g_working.size.enabled) {
+                        Text("weight x%.2f, room x%.2f", a_snap.scale.mass[i], a_snap.scale.room[i]);
+                    } else {
+                        TextDisabled("%s", "off");
+                    }
+                    PopID();
                 }
                 EndTable();
-                TextDisabled("%s", "Weight and room are added on top of your sliders.");
+                TextDisabled("%s", "Measured on the skin you see. If you wear clothes that replace the body, the clothes are measured. "
+                                   "Weight and room are multiplied with your sliders.");
             }
 
             Spacing();
@@ -1364,7 +1585,8 @@ namespace UI
                 settings.npcsOn = on;
                 if (on) {
                     settings.saved = g_working;  // they get what you see
-                    Tuner::SetSaved(settings.saved);
+                    settings.softbody = g_soft;
+                    Tuner::SetSaved(settings.saved, settings.softbody);
                     Npcs::TurnOn(settings.saved, settings.npcMax);
                 } else {
                     Npcs::TurnOff();
@@ -1432,12 +1654,12 @@ namespace UI
         {
             const auto& settings = Settings::Get();
             if (!settings.showOnBody || !g_overlayFile || g_overlayPart < 0) {
-                Overlay::Want(nullptr, -1, false);
+                Overlay::Want({});
                 return;
             }
-            Overlay::Want(g_overlayFile, g_overlayPart, g_overlayAxes);
+            Overlay::Want({ g_overlayFile, g_overlayPart, g_overlayAddon, g_overlayAxes, settings.highlightStyle == 0 });
             auto* io = GetIO();
-            auto* list = GetForegroundDrawList();
+            auto* list = GetBackgroundDrawList();  // behind the menu window, over the game
             if (!io || !list) {
                 return;
             }
@@ -1445,14 +1667,29 @@ namespace UI
             const float H = io->DisplaySize.y;
             const ImU32 axisColor[3] = { IM_COL32(255, 80, 80, 255), IM_COL32(90, 230, 90, 255), IM_COL32(110, 160, 255, 255) };
             const char* axisName[3] = { "X", "Y", "Z" };
-            // the part's real skin: small dots, brighter where it belongs to the part more
-            for (const auto& point : Overlay::Cloud()) {
-                const int alpha = static_cast<int>(60 + 150 * point.weight);
-                Draw::AddCircleFilled(list, ImVec2{ point.x * W, point.y * H }, 1.8f, IM_COL32(255, 165, 60, alpha), 6);
+            // the part's real skin: stronger color = the physics bones hold more of it
+            const auto flags = list->Flags;
+            list->Flags = 0;  // no smoothed edges between the painted triangles, they'd show as a net
+            for (const auto& t : Overlay::Triangles()) {
+                const float w = (t.corner[0].weight + t.corner[1].weight + t.corner[2].weight) / 3.0f;
+                const ImU32 color = IM_COL32(255, static_cast<int>(210 - 90 * w), static_cast<int>(120 - 80 * w), static_cast<int>(25 + 105 * w));
+                Draw::AddTriangleFilled(list, ImVec2{ t.corner[0].x * W, t.corner[0].y * H }, ImVec2{ t.corner[1].x * W, t.corner[1].y * H },
+                    ImVec2{ t.corner[2].x * W, t.corner[2].y * H }, color);
             }
-            for (const auto& m : Overlay::Markers()) {
+            list->Flags = flags;
+            for (const auto& point : Overlay::Points()) {
+                const int alpha = static_cast<int>(60 + 170 * point.weight);
+                Draw::AddCircleFilled(list, ImVec2{ point.x * W, point.y * H }, 2.0f, IM_COL32(255, 165, 60, alpha), 6);
+            }
+            if (!settings.showBones && !g_overlayAxes) {
+                return;
+            }
+            const auto markers = Overlay::Markers();
+            const bool names = markers.size() <= 8;  // SOFTBODY has dozens: names would cover everything
+            const float size = names ? 5.0f : 2.5f;
+            for (const auto& m : markers) {
                 const ImVec2 p{ m.x * W, m.y * H };
-                if (m.hasAxes) {
+                if (m.hasAxes && (names || &m == &markers.front())) {
                     for (int i = 0; i < 3; ++i) {
                         if (!m.axisVisible[i]) {
                             continue;
@@ -1462,9 +1699,9 @@ namespace UI
                         Draw::AddText(list, ImVec2{ e.x + 3, e.y - 7 }, axisColor[i], axisName[i], nullptr);
                     }
                 }
-                Draw::AddCircleFilled(list, p, 6.0f, kHighlight, 16);
-                Draw::AddCircle(list, p, 9.0f, IM_COL32(0, 0, 0, 200), 16, 2.0f);
-                if (!m.hasAxes) {
+                Draw::AddCircleFilled(list, p, size, IM_COL32(255, 255, 255, 230), 16);
+                Draw::AddCircle(list, p, size + 1.5f, IM_COL32(0, 0, 0, 200), 16, 1.5f);
+                if (names && !m.hasAxes) {
                     Draw::AddText(list, ImVec2{ p.x + 11, p.y - 7 }, kLabel, m.name.c_str(), nullptr);
                 }
             }
@@ -1484,11 +1721,11 @@ namespace UI
             settings.Save();
 
             g_working = settings.saved;
+            g_soft = settings.softbody;
             g_cbpc = settings.cbpc;
             g_comparing = false;
             Tuner::SetNormalSize(settings.sizeNormal);
-            Tuner::SetSaved(settings.saved);
-            Tuner::SetMode(settings.mode, settings.saved);
+            Tuner::SetMode(settings.mode, settings.saved, settings.softbody);
 
             // CBPC: write files that the preset changes, and put back files it doesn't
             for (const auto& file : a_snap.cbpcFiles) {
@@ -1537,6 +1774,7 @@ namespace UI
             if (Button("Save preset")) {
                 auto copy = settings;
                 copy.saved = g_working;  // save what you see, saved or not
+                copy.softbody = g_soft;
                 copy.cbpc = g_cbpc;
                 const bool exists = std::ranges::find(presets, cleanName) != presets.end();
                 message = copy.SavePreset(cleanName) ? (exists ? "Updated preset: " : "Saved preset: ") + cleanName : "Couldn't save the preset. See the log.";
@@ -1595,9 +1833,21 @@ namespace UI
                 settings.Save();
             }
             HelpMarker("Show on my body",
-                "WHAT IT IS\nMarks the physics bones of the part you're editing right on your real character (orange dots). "
-                "With Advanced open it also draws the X (red), Y (green) and Z (blue) arrows the numbers use.\n\n"
-                "Use third person and move the menu window aside to see your character. Turn it off if it's in the way.");
+                "WHAT IT IS\nPaints the real skin of the part you're editing on your character, and it follows every movement. Stronger color = "
+                "the physics bones hold more of that skin. White points are the bones. With Advanced open you also see the X (red), Y (green) "
+                "and Z (blue) arrows.\n\nUse third person and move the menu window aside.");
+            if (settings.showOnBody) {
+                Indent(GetFontSize() * 1.5f);
+                bool changed = RadioButton("Painted skin", &settings.highlightStyle, 0);
+                SameLine();
+                changed |= RadioButton("Dots", &settings.highlightStyle, 1);
+                SameLine();
+                changed |= Checkbox("Bones", &settings.showBones);
+                Unindent(GetFontSize() * 1.5f);
+                if (changed) {
+                    settings.Save();
+                }
+            }
 
             SeparatorText("RaceMenu");
             int raceMode = settings.raceMenuKeep ? 1 : 0;
@@ -1641,6 +1891,27 @@ namespace UI
                 "back on.\n\nLONGER: safer with many mods (more time for them to finish).\nSHORTER: your tuning comes back sooner.\n\n"
                 "EXAMPLE: 2 s is fine for most setups; try 4-5 s with a big load order.");
 
+            SeparatorText("Other physics mods");
+            Text("%s", "SOFTBODY:");
+            SameLine();
+            if (a_snap.soft.file) {
+                TextColored(kGreen, "%s", "on your character - it has its own tab");
+            } else if (!a_snap.softPlugin.empty()) {
+                TextColored(kYellow, "installed (%s), not on your character", a_snap.softPlugin.c_str());
+            } else {
+                TextDisabled("%s", "not in your load order");
+            }
+            Text("%s", "Shape Physics:");
+            SameLine();
+            if (a_snap.shapePhysics.empty()) {
+                TextDisabled("%s", "not in your load order");
+            } else {
+                TextColored(kYellow, "%s", "installed");
+                HelpMarker("Shape Physics", "This mod also picks physics files from your body shape. Two mods can't both decide: if it switches your body to one of "
+                                            "its files, the tuner takes that file as the new starting point and puts your values on top. If the two keep fighting, a red "
+                                            "message appears at the top - then choose a fixed preset in Shape Physics or turn it off for your character.");
+            }
+
             SeparatorText("Slider ranges");
             TextWrapped("%s", "Right-click any slider to set your own Min and Max (for offsets you can make it the same both ways). "
                               "Ctrl+click a slider to type an exact number.");
@@ -1668,6 +1939,42 @@ namespace UI
             }
         }
 
+        double SecondsNow();
+
+        // colored dot + status text + "applied ... ago" + the list of changes, for one physics file
+        void StatusLine(const Tuner::View& a_view)
+        {
+            const ImVec4 lightColor = a_view.light == Tuner::Light::Good ? kGreen :
+                                      a_view.light == Tuner::Light::Busy ? kYellow :
+                                      a_view.light == Tuner::Light::Problem ? kRed : kGrey;
+            ImVec2 at{};
+            GetCursorScreenPos(&at);
+            const float size = GetFontSize();
+            const auto  dot = IM_COL32(static_cast<int>(lightColor.x * 255), static_cast<int>(lightColor.y * 255), static_cast<int>(lightColor.z * 255), 255);
+            Draw::AddCircleFilled(GetWindowDrawList(), ImVec2{ at.x + size * 0.5f, at.y + size * 0.55f }, size * 0.35f, dot, 16);
+            Dummy(ImVec2{ size, size });
+            SameLine();
+            TextWrapped("%s", a_view.status.c_str());
+            if (a_view.tuningActive && a_view.lastApplySeconds > 0.0) {
+                const int  ago = static_cast<int>(SecondsNow() - a_view.lastApplySeconds);
+                const auto when = ago < 2 ? std::string("just now") : (ago < 120 ? std::format("{} s ago", ago) : std::format("{} min ago", ago / 60));
+                PushID(a_view.sourcePath.c_str());
+                const auto title = std::format("Applied {}: {} values differ from the original file###changed", when, a_view.lastChangedValues);
+                if (TreeNode(title.c_str())) {
+                    BeginChild("##changes", ImVec2{ 0, GetFontSize() * 9.0f }, ImGuiChildFlags_Border, 0);
+                    for (const auto& line : a_view.lastChanges) {
+                        TextUnformatted(line.c_str());
+                    }
+                    if (static_cast<int>(a_view.lastChanges.size()) < a_view.lastChangedValues) {
+                        TextDisabled("...and %d more", a_view.lastChangedValues - static_cast<int>(a_view.lastChanges.size()));
+                    }
+                    EndChild();
+                    TreePop();
+                }
+                PopID();
+            }
+        }
+
         double SecondsNow()
         {
             return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1682,6 +1989,17 @@ namespace UI
             g_overlayFile = snap.file;
             g_overlayPart = -1;
             g_overlayAxes = false;
+            g_overlayAddon = snap.addonID;
+            g_channel = Tuner::kBody;
+            g_softChanged = false;
+            {
+                static double last = 0.0;
+                const double  now = SecondsNow();
+                if (last > 0.0 && now - last < 0.5 && now - last > 0.001) {
+                    Tuner::ReportFps(static_cast<float>(1.0 / (now - last)));
+                }
+                last = now;
+            }
             struct DrawAtEnd
             {
                 ~DrawAtEnd() { DrawOverlay(); }
@@ -1700,38 +2018,7 @@ namespace UI
                 settings.Save();
             }
 
-            // status
-            const ImVec4 lightColor = snap.light == Tuner::Light::Good ? kGreen :
-                                      snap.light == Tuner::Light::Busy ? kYellow :
-                                      snap.light == Tuner::Light::Problem ? kRed : kGrey;
-            {
-                ImVec2 at{};
-                GetCursorScreenPos(&at);
-                const float size = GetFontSize();
-                const auto  dot = IM_COL32(static_cast<int>(lightColor.x * 255), static_cast<int>(lightColor.y * 255),
-                     static_cast<int>(lightColor.z * 255), 255);
-                Draw::AddCircleFilled(GetWindowDrawList(), ImVec2{ at.x + size * 0.5f, at.y + size * 0.55f }, size * 0.35f, dot, 16);
-                Dummy(ImVec2{ size, size });
-                SameLine();
-                TextWrapped("%s", snap.status.c_str());
-            }
-            if (snap.tuningActive && snap.lastApplySeconds > 0.0) {
-                const int ago = static_cast<int>(SecondsNow() - snap.lastApplySeconds);
-                const auto when = ago < 2 ? std::string("just now") : (ago < 120 ? std::format("{} s ago", ago) : std::format("{} min ago", ago / 60));
-                TextColored(ago < 3 ? kGreen : kGrey, "Applied %s: %d values differ from the original file", when.c_str(), snap.lastChangedValues);
-                SetItemTooltip("Your character now uses: %s", snap.activeFile.c_str());
-                if (!snap.lastChanges.empty() && TreeNode("What changed")) {
-                    BeginChild("##changes", ImVec2{ 0, GetFontSize() * 9.0f }, ImGuiChildFlags_Border, 0);
-                    for (const auto& line : snap.lastChanges) {
-                        TextUnformatted(line.c_str());
-                    }
-                    if (static_cast<int>(snap.lastChanges.size()) < snap.lastChangedValues) {
-                        TextDisabled("...and %d more", snap.lastChangedValues - static_cast<int>(snap.lastChanges.size()));
-                    }
-                    EndChild();
-                    TreePop();
-                }
-            }
+            StatusLine(snap);
             if (!settings.keepGameRunning) {
                 TextColored(kYellow, "%s", "Game time is frozen while this menu is open, so physics won't move until you close it. (Settings tab)");
             }
@@ -1767,7 +2054,7 @@ namespace UI
                 settings.mode = static_cast<Mode>(mode);
                 settings.Save();
                 g_comparing = false;
-                Tuner::SetMode(settings.mode, settings.saved);
+                Tuner::SetMode(settings.mode, settings.saved, settings.softbody);
             }
 
             Separator();
@@ -1776,28 +2063,19 @@ namespace UI
                 TextColored(kYellow, "%s", "Paused while RaceMenu is open. Your tuning comes back after you close it. (Settings tab: you can keep it on in RaceMenu.)");
                 return;
             }
-            if (!snap.file) {
+            if (!snap.file && !snap.soft.file) {
                 TextWrapped("%s", "Load a save to start. If your character is loaded and nothing shows up, turn on your body's SMP physics and press Rescan.");
             }
 
             if (BeginTabBar("##parts", 0)) {
                 if (snap.file) {
-                    for (int i = 0; i < kPartCount; ++i) {
-                        const auto& info = snap.file->parts[i];
-                        if (info.bones == 0) {
-                            continue;
-                        }
-                        if (BeginTabItem(PartName(static_cast<Part>(i)), nullptr, 0)) {
-                            PushID(i);
-                            PartTab(static_cast<Part>(i), info, snap);
-                            PopID();
-                            EndTabItem();
-                        }
-                    }
-                    if (!snap.file->shapes.empty() && BeginTabItem("Collision", nullptr, 0)) {
-                        CollisionTab(*snap.file, snap);
-                        EndTabItem();
-                    }
+                    FileTabs(snap, snap);
+                }
+                if ((snap.soft.file || !snap.softPlugin.empty()) && BeginTabItem("SOFTBODY", nullptr, 0)) {
+                    SoftbodyTab(snap);
+                    EndTabItem();
+                }
+                if (snap.file || snap.soft.file) {
                     if (BeginTabItem("Size", nullptr, 0)) {
                         SizeTab(snap);
                         EndTabItem();
@@ -1811,6 +2089,10 @@ namespace UI
                     CbpcTab(snap);
                     EndTabItem();
                 }
+                if (snap.file && BeginTabItem("XML editor", nullptr, 0)) {
+                    XmlTab(*snap.file);
+                    EndTabItem();
+                }
                 if (BeginTabItem("Settings", nullptr, 0)) {
                     SettingsTab(snap);
                     EndTabItem();
@@ -1818,8 +2100,14 @@ namespace UI
                 EndTabBar();
             }
 
-            if (!snap.file) {
+            if (!snap.file && !snap.soft.file) {
                 return;
+            }
+
+            // real size is one switch for both files
+            if (g_soft.size != g_working.size) {
+                g_soft.size = g_working.size;
+                g_softChanged = true;
             }
 
             Separator();
@@ -1835,19 +2123,20 @@ namespace UI
                 "Off: nothing changes until you press Apply.\n\n"
                 "The line at the top ('Applied just now...') turns green each time it really happened. Open 'What changed' to see every value.");
 
-            const bool unsaved = g_working != settings.saved;
+            const bool unsaved = g_working != settings.saved || g_soft != settings.softbody;
             if (!settings.livePreview) {
                 SameLine();
                 if (Button("Apply")) {
                     g_comparing = false;
-                    Tuner::Apply(g_working);
+                    Tuner::ApplyBoth(g_working, g_soft);
                 }
             }
             SameLine();
             if (Button("Save")) {
                 settings.saved = g_working;
+                settings.softbody = g_soft;
                 settings.Save();
-                Tuner::SetSaved(settings.saved);
+                Tuner::SetSaved(settings.saved, settings.softbody);
                 Npcs::Update(settings.saved, settings.npcMax);
             }
             SetItemTooltip("%s", "Keep these values. With \"On my character\" they are put on automatically from now on. Tuned NPCs update too.");
@@ -1855,7 +2144,8 @@ namespace UI
             BeginDisabled(!unsaved);
             if (Button("Undo changes")) {
                 g_working = settings.saved;
-                g_changed = true;
+                g_soft = settings.softbody;
+                g_changed = g_softChanged = true;
             }
             EndDisabled();
             SetItemTooltip("%s", "Go back to your last saved values.");
@@ -1865,7 +2155,7 @@ namespace UI
                 if (g_comparing) {
                     Tuner::ShowOriginal();
                 } else {
-                    Tuner::Apply(g_working);
+                    Tuner::ApplyBoth(g_working, g_soft);
                 }
             }
             SetItemTooltip("%s", "Switch between the file's original physics and your tuning to see the difference.");
@@ -1873,11 +2163,19 @@ namespace UI
             if (unsaved) {
                 TextColored(kYellow, "%s", "Unsaved changes");
             }
-            TextDisabled("%s", "Only your character is changed (and NPCs, if you turn that on). Right-click a slider for your own range.");
+            TextDisabled("Body Physics Tuner %s - right-click a slider for your own range, Ctrl+click to type a number.", kVersion);
 
-            if (g_changed && settings.livePreview) {
-                g_comparing = false;
-                Tuner::Apply(g_working);
+            if ((g_changed || g_softChanged) && settings.livePreview) {
+                if (g_comparing) {  // you changed something while looking at the original: show your tuning again
+                    g_comparing = false;
+                    g_changed = g_softChanged = true;
+                }
+                if (g_changed) {
+                    Tuner::Apply(g_working, Tuner::kBody);
+                }
+                if (g_softChanged) {
+                    Tuner::Apply(g_soft, Tuner::kSoftbody);
+                }
             }
         }
     }
@@ -1885,6 +2183,7 @@ namespace UI
     void LoadFromSettings()
     {
         g_working = Settings::Get().saved;
+        g_soft = Settings::Get().softbody;
         g_cbpc = Settings::Get().cbpc;
     }
 

@@ -47,6 +47,7 @@ namespace PhysicsXml
         int                      stiffSprings = 0;
         int                      coneSprings = 0;
         float                    fileGravity = 0.0f;
+        bool                     hasSag = false;  // the file has a built-in resting offset for this part
         std::vector<std::string> boneNames;
     };
 
@@ -77,15 +78,61 @@ namespace PhysicsXml
         [[nodiscard]] int BodyBones() const;  // dynamic bones outside "Other"
     };
 
+    // What the engine does with the file, needed to get sizes of effects right.
+    struct Env
+    {
+        // Bullet never uses more spring strength than this times the mass (it would explode): (steps per second)^2 / 16
+        float capPerMass = 225.0f;
+        // For each spring of File::springs: how its X/Y/Z position numbers change when the part drops one
+        // unit toward the real floor. Empty = unknown, a sensible guess is used.
+        std::vector<Axis3> sag;
+    };
+
+    // How a spring's numbers are laid out
+    struct SpringFrame
+    {
+        bool  movingIsA = true;   // bodyA is the bone that moves (else bodyB)
+        bool  refA = false;       // <useLinearReferenceFrameA>
+        bool  frameInA = false;   // the frame is given on bodyA (else on bodyB)
+        float quat[4]{ 0, 0, 0, 1 };
+        // +1: a higher number = the part moved ALONG the frame's arrow. -1: the opposite way (3BA works like that)
+        [[nodiscard]] float Sign() const { return movingIsA == refA ? 1.0f : -1.0f; }
+    };
+
+    // One editable number of the file, for the XML editor
+    struct RawValue
+    {
+        std::string key;    // unique, used in Tuning::raw
+        std::string label;  // e.g. "linearStiffness z"
+        float       value = 0.0f;
+    };
+
+    struct Drop
+    {
+        float units = 0.0f;       // how far the part rests below its modeled place under gravity (standing)
+        bool  atLimit = false;    // it's lying on its movement limit
+        bool  known = false;
+    };
+
     struct Result
     {
         std::string xml;
         int         changedValues = 0;  // how many numbers differ from the original file
         std::vector<std::string> changes;  // readable list (first 400), e.g. "L Breast01  mass  2 -> 6"
+        std::array<Drop, kPartCount> drop{};     // estimated resting drop with these values
+        std::array<int, kPartCount>  capped{};   // springs that already pull as hard as the engine allows
     };
 
     std::shared_ptr<File> Load(const std::string& a_dataPath);
     // a_mass / a_room: extra multipliers per body part (from "Real size"), 1 = none
     Result Generate(const File& a_file, const Tuning& a_tuning,
-        const std::array<float, kPartCount>* a_mass = nullptr, const std::array<float, kPartCount>* a_room = nullptr);
+        const std::array<float, kPartCount>* a_mass = nullptr, const std::array<float, kPartCount>* a_room = nullptr, const Env* a_env = nullptr);
+
+    SpringFrame           FrameOf(const File& a_file, std::size_t a_spring);
+    bool                  IsSoftbody(const File& a_file);  // SOFTBODY's file (many small bones instead of 3)
+    std::vector<RawValue> BoneValues(const File& a_file, std::size_t a_bone);
+    std::vector<RawValue> SpringValues(const File& a_file, std::size_t a_spring);
+
+    inline constexpr float kGravity = 9.8f / 0.01425f;  // FSMP's gravity, game units per second squared
+    inline constexpr float kCmPerUnit = 1.425f;
 }

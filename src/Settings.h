@@ -70,7 +70,7 @@ struct PartTune
     float range = 1.0f;           // movement-limit multiplier
     float bounce = 1.0f;          // rebound multiplier
     float hang = 0.0f;            // 0..1 "Let it hang": soft and free along the hang axis, pulled by gravity
-    int   hangAxis = 2;           // 0 = X, 1 = Y, 2 = Z (Z is up/down for 3BA bones)
+    int   hangAxis = -1;          // -1 = find the real 'down' automatically, 0 = X, 1 = Y, 2 = Z
     Advanced adv{};
 
     [[nodiscard]] bool IsDefault() const;
@@ -120,6 +120,7 @@ struct Tuning
     ShapeTunes              shapes{};
     SizeTune                size{};
     std::vector<ExtraShape> extraShapes{};
+    std::map<std::string, float> raw{};  // single values you typed yourself ("XML editor"), by PhysicsXml key
 
     bool operator==(const Tuning&) const = default;
 };
@@ -144,16 +145,22 @@ struct Settings
     Mode      mode = Mode::Player;
     bool      livePreview = true;
     Tuning    saved{};
+    Tuning    softbody{};  // the same kind of tuning, for SOFTBODY's own physics file
     CbpcTunes cbpc{};  // applied to CBPC's own files
 
-    std::array<double, kPartCount> sizeNormal{};  // the measured size that counts as "normal" (x1)
+    // the volume (in millilitres, both sides together) that counts as "normal" (x1).
+    // Breasts start at an average real-life size; 0 = not set, the first measurement fills it in.
+    std::array<double, kPartCount> sizeNormal = DefaultNormal();
+    static constexpr std::array<double, kPartCount> DefaultNormal() { return { 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0 }; }
 
     bool npcsOn = false;  // your saved tuning is also put on NPCs near you
     int  npcMax = 15;     // at most this many NPCs at once
 
     // menu & behaviour
     bool  keepGameRunning = true;   // unfreeze time while the tuner page is open, so physics moves
-    bool  showOnBody = true;        // draw the bones being changed on your real character
+    bool  showOnBody = true;        // highlight the part being changed on your real character
+    int   highlightStyle = 0;       // 0 = painted skin, 1 = dots
+    bool  showBones = true;         // markers for the physics bones
     bool  raceMenuKeep = false;     // keep the tuning on while RaceMenu is open
     float raceMenuDelay = 2.0f;     // seconds to wait before (re)applying around RaceMenu
     bool  raceMenuLive = false;     // un-pause RaceMenu so physics runs there (experimental)

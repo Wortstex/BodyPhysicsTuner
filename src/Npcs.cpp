@@ -185,7 +185,7 @@ namespace Npcs
             std::shared_ptr<PhysicsXml::File> bestFile;
             RE::FormID                        bestAddon = 0, bestArmor = 0;
             std::string                       bestOriginal;
-            int                               bestScore = 0;
+            int                               bestScore = 2;  // fewer than 3 body bones = hair or clothing, not a body
             for (auto& [addonID, armorID, path] : a_found) {
                 if (path.empty()) {
                     continue;
@@ -221,12 +221,16 @@ namespace Npcs
             {
                 std::scoped_lock lock(S().mutex);
                 tuning = S().tuning;
+                if (PhysicsXml::IsSoftbody(*bestFile)) {
+                    tuning = Settings::Get().softbody;  // SOFTBODY has its own values
+                    tuning.size = S().tuning.size;
+                }
                 number = ++S().counter;
                 tag = S().tag;
             }
 
             // their own body size, compared to your "normal"
-            const auto measured = BodySize::Measure(actor, *bestFile);
+            const auto measured = BodySize::Measure(actor, *bestFile, bestAddon);
             const auto scale = BodySize::ComputeScale(measured, Tuner::NormalSize(), tuning.size);
             float      biggest = 0.0f;
             for (int i = 0; i < kPartCount; ++i) {
@@ -235,7 +239,10 @@ namespace Npcs
                 }
             }
 
-            const auto generated = PhysicsXml::Generate(*bestFile, tuning, &scale.mass, &scale.room);
+            PhysicsXml::Env env;
+            env.capPerMass = Tuner::CapPerMass();
+            env.sag = BodySize::SagDirections(actor, *bestFile);
+            const auto generated = PhysicsXml::Generate(*bestFile, tuning, &scale.mass, &scale.room, &env);
             const auto name = std::format("{:08X}_{}_{}.xml", a_id, tag, number);
             const auto newPath = std::format("{}\\{}", kNpcRel, name);
             std::error_code ec;
