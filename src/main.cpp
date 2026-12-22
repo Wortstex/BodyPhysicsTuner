@@ -12,6 +12,9 @@ namespace
             return;
         }
         auto path = *folder / "BodyPhysicsTuner.log";
+        // keep the log of the previous session: it's needed when something went wrong before a restart
+        std::error_code ec;
+        std::filesystem::copy_file(path, *folder / "BodyPhysicsTuner.prev.log", std::filesystem::copy_options::overwrite_existing, ec);
         auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
         auto log = std::make_shared<spdlog::logger>("log", std::move(sink));
         log->set_level(spdlog::level::info);

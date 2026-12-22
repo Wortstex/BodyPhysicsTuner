@@ -58,7 +58,8 @@ namespace Tuner
         std::string                              shapePhysics;           // the Shape Physics mod is loaded
         bool                                     paused = false;
         bool                                     raceMenuOpen = false;
-        bool                                     raceMenuLive = false;   // RaceMenu was un-paused by us
+        bool                                     raceMenuLive = false;   // we keep RaceMenu un-paused
+        int                                      racePauses = 0;         // pauses other mods added there in the last seconds
 
         std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
         std::string                              cbpcStatus;

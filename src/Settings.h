@@ -110,6 +110,7 @@ struct SizeTune
 {
     bool  enabled = false;
     float effect = 1.0f;  // 1 = physically real (twice the volume = twice the mass)
+    float heavy = 1.0f;   // how heavy big parts feel: how far they hang and how slowly they swing
 
     bool operator==(const SizeTune&) const = default;
 };

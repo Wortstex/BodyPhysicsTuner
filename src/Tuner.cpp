@@ -68,7 +68,8 @@ namespace Tuner
             Mode          mode = Mode::Player;
             std::uint32_t watch = 0;             // only the newest watcher loop keeps running
             double        lastSearch = 0.0;
-            bool          raceMenuLive = false;  // we un-paused RaceMenu
+            bool          raceMenuLive = false;  // we keep RaceMenu un-paused
+            int           racePauses = 0;        // pauses others added in the last seconds
             std::string   softPlugin, shapePhysics;
 
             std::vector<std::shared_ptr<const Cbpc::File>> cbpcFiles;
@@ -90,6 +91,7 @@ namespace Tuner
         }
 
         std::atomic<bool> g_paused{ false };
+        std::atomic<bool> g_raceOpen{ false };  // RaceMenu is open
 
         std::atomic<float> g_fps{ 60.0f };
 
@@ -668,27 +670,197 @@ namespace Tuner
             }
         }
 
-        void UnpauseRaceMenu()
+        // ------------------------------------------------------------------
+        // Physics in RaceMenu
+        //
+        // FSMP looks every frame if the game is paused, and stops all physics if it is. One un-pause when RaceMenu opens is
+        // not enough: overlays add their own pause (PrismaUI raises the game's pause counter directly, without a menu
+        // flag), so physics would stop and start all the time. That's why this runs every frame while RaceMenu is open.
+        // What others added is not given back afterwards: PrismaUI only un-counts its pause if the counter is above 0, so
+        // giving it back could leave the game frozen for good. RepairPauseCount catches plugins that don't check.
+        // Everything here runs on the game's main thread.
+        // ------------------------------------------------------------------
+        struct RaceLive
+        {
+            bool              on = false;
+            bool              touchedMenu = false;   // RaceMenu's own pause flag was removed
+            std::atomic<bool> queued = false;
+            std::atomic<bool> running = false;
+            // for the log
+            int               logged = 0;
+            int               pauses = 0;
+            int               noTime = 0;
+            int               frames = 0;
+            int               rebuilds = 0;
+            double            report = 0.0;
+            const void*       body = nullptr;
+        };
+
+        RaceLive g_race;
+
+        std::string MenuName(RE::UI* a_ui, const RE::IMenu* a_menu)
+        {
+            for (auto& [name, entry] : a_ui->menuMap) {
+                if (entry.menu.get() == a_menu) {
+                    return name.c_str();
+                }
+            }
+            return "?";
+        }
+
+        // these may pause: you're reading or typing something, or the game is busy
+        bool MayPause(const std::string& a_name)
+        {
+            return a_name == RE::Console::MENU_NAME || a_name == RE::LoadingMenu::MENU_NAME || a_name == RE::MainMenu::MENU_NAME ||
+                   a_name == RE::JournalMenu::MENU_NAME || a_name == RE::MessageBoxMenu::MENU_NAME;
+        }
+
+        void NotePause(const std::string& a_what)
+        {
+            ++g_race.pauses;
+            if (g_race.logged < 12) {
+                ++g_race.logged;
+                logger::info("RaceMenu: removed a pause ({})", a_what);
+            }
+        }
+
+        // a pause taken back twice makes the counter wrap around below 0, and the game would think it's paused forever
+        void RepairPauseCount()
         {
             auto* ui = RE::UI::GetSingleton();
-            if (!ui || !ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+            if (ui && static_cast<std::int32_t>(ui->numPausesGame) < 0) {
+                logger::info("Repaired the game's pause counter (it was {})", static_cast<std::int32_t>(ui->numPausesGame));
+                ui->numPausesGame = 0;
+            }
+        }
+
+        void StopRaceLive()
+        {
+            if (!g_race.on) {
                 return;
             }
-            auto menu = ui->GetMenu(RE::RaceSexMenu::MENU_NAME);
-            if (!menu || !menu->menuFlags.all(RE::IMenu::Flag::kPausesGame)) {
-                return;
+            g_race.on = false;
+            if (auto* ui = RE::UI::GetSingleton()) {
+                RepairPauseCount();
+                auto menu = ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+                if (menu && g_race.touchedMenu && !menu->menuFlags.all(RE::IMenu::Flag::kPausesGame)) {
+                    menu->menuFlags.set(RE::IMenu::Flag::kPausesGame);  // you switched it off with RaceMenu still open
+                    ++ui->numPausesGame;
+                    if (auto* main = RE::Main::GetSingleton()) {
+                        main->GetRuntimeData().freezeTime = true;
+                    }
+                }
             }
-            // remove the flag so closing doesn't un-count a pause we took away
-            menu->menuFlags.reset(RE::IMenu::Flag::kPausesGame);
-            if (ui->numPausesGame > 0) {
-                --ui->numPausesGame;
-            }
-            if (auto* main = RE::Main::GetSingleton()) {
-                main->GetRuntimeData().freezeTime = false;
-            }
+            logger::info("RaceMenu: live physics off");
+            g_race.touchedMenu = false;
             std::scoped_lock lock(S().mutex);
-            S().raceMenuLive = true;
-            logger::info("RaceMenu un-paused so physics can run");
+            S().raceMenuLive = false;
+        }
+
+        // once per frame, inside the game's update and before FSMP checks for a pause
+        void RaceLiveFrame()
+        {
+            const auto& settings = Settings::Get();
+            auto*       ui = RE::UI::GetSingleton();
+            auto*       main = RE::Main::GetSingleton();
+            if (!ui || !main || !RaceMenuOpen() || !settings.raceMenuKeep || !settings.raceMenuLive || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)) {
+                StopRaceLive();
+                return;
+            }
+            if (!g_race.on) {
+                g_race.on = true;
+                g_race.logged = g_race.pauses = g_race.noTime = g_race.frames = g_race.rebuilds = 0;
+                g_race.report = NowSeconds();
+                g_race.body = nullptr;
+                logger::info("RaceMenu: live physics on");
+                std::scoped_lock lock(S().mutex);
+                S().raceMenuLive = true;
+            }
+
+            // 1. menus that ask for a pause
+            int allowed = 0;
+            for (auto& entry : ui->menuStack) {
+                auto* menu = entry.get();
+                if (!menu || !menu->menuFlags.all(RE::IMenu::Flag::kPausesGame)) {
+                    continue;
+                }
+                const auto name = MenuName(ui, menu);
+                if (MayPause(name)) {
+                    ++allowed;
+                    continue;
+                }
+                // without the flag, closing it doesn't un-count a pause that is already gone
+                menu->menuFlags.reset(RE::IMenu::Flag::kPausesGame);
+                --ui->numPausesGame;
+                g_race.touchedMenu |= name == RE::RaceSexMenu::MENU_NAME;
+                NotePause(name);
+            }
+            // 2. whatever is left was counted by a plugin directly (or taken back by one: then it's too low)
+            const int extra = static_cast<std::int32_t>(ui->numPausesGame) - allowed;
+            if (extra != 0) {
+                ui->numPausesGame = static_cast<std::uint32_t>(allowed);
+                if (extra > 0) {
+                    NotePause("counted directly by another plugin, for example PrismaUI");
+                }
+            }
+            // 3. frozen time
+            if (allowed == 0 && main->GetRuntimeData().freezeTime) {
+                main->GetRuntimeData().freezeTime = false;
+                if (extra <= 0) {
+                    NotePause("frozen time");
+                }
+            }
+
+            // what the log needs to tell the possible causes apart
+            ++g_race.frames;
+            if (auto* timer = RE::BSTimer::GetSingleton(); timer && timer->realTimeDelta <= 0.0f) {
+                ++g_race.noTime;
+            }
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                const void* body = player->Get3D(false);
+                if (g_race.body && body != g_race.body) {
+                    ++g_race.rebuilds;
+                }
+                g_race.body = body;
+            }
+            if (const auto now = NowSeconds(); now - g_race.report >= 5.0) {
+                logger::info("RaceMenu, last {:.0f} s: {} frames, {} pauses removed, {} frames without time, character rebuilt {}x, {} menus may pause",
+                    now - g_race.report, g_race.frames, g_race.pauses, g_race.noTime, g_race.rebuilds, allowed);
+                {
+                    std::scoped_lock lock(S().mutex);
+                    S().racePauses = g_race.pauses;
+                }
+                g_race.report = now;
+                g_race.frames = g_race.pauses = g_race.noTime = g_race.rebuilds = 0;
+            }
+        }
+
+        // SKSE runs queued tasks once per frame. This keeps exactly one waiting for as long as RaceMenu is open.
+        void StartRaceLive()
+        {
+            if (g_race.running.exchange(true)) {
+                return;
+            }
+            std::thread([] {
+                using namespace std::chrono_literals;
+                int closed = 0;
+                while (closed < 3) {
+                    if (!g_race.queued.exchange(true)) {
+                        RunOnMain([] {
+                            RaceLiveFrame();
+                            g_race.queued = false;
+                        });
+                    }
+                    std::this_thread::sleep_for(2ms);
+                    if (!g_raceOpen.load() && !g_race.queued.load()) {
+                        ++closed;  // a few more rounds, so the pauses are given back
+                    }
+                }
+                g_race.running = false;
+                if (g_raceOpen.load()) {
+                    StartRaceLive();  // opened again in the meantime
+                }
+            }).detach();
         }
 
         // ------------------------------------------------------------------
@@ -766,11 +938,18 @@ namespace Tuner
                 } else {
                     slot.refits.push_back(now);
                     slot.fixing = true;
-                    logger::info("The physics file was reset to {}, putting the tuning back", a_path);
+                    logger::info("The physics file was reset to {}, putting the tuning back{}", a_path, RaceMenuOpen() ? " (RaceMenu is open)" : "");
                 }
             }
             if (refit) {
-                RunLater(RaceMenuOpen() ? DelayMs() : 700, [a_ch] { Restore(a_ch); });
+                // In RaceMenu every rebuild resets the file. Wait longer each time, so it settles instead of restarting over and over.
+                int wait = 700;
+                if (RaceMenuOpen()) {
+                    std::scoped_lock lock(S().mutex);
+                    const auto times = std::max<std::size_t>(S().slots[a_ch].refits.size(), 1);
+                    wait = std::min(DelayMs() * (1 << (times - 1)), 10000);
+                }
+                RunLater(wait, [a_ch] { Restore(a_ch); });
             }
             if (search) {
                 Discover(0, true);
@@ -794,6 +973,7 @@ namespace Tuner
                 search = wanting && !S().discovering && NowSeconds() - S().lastSearch > 15.0;
             }
             RunLater(RaceMenuOpen() ? 1000 : 3000, [a_id] { Watch(a_id); });
+            RepairPauseCount();
 
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (GamePaused() || !player || !player->Get3D()) {
@@ -832,16 +1012,9 @@ namespace Tuner
                 if (a_event && a_event->menuName == RE::RaceSexMenu::MENU_NAME) {
                     const bool keep = Settings::Get().raceMenuKeep;
                     g_paused = a_event->opening && !keep;
-                    if (a_event->opening && keep) {
-                        if (Settings::Get().raceMenuLive) {
-                            // RaceMenu pauses the game, and FSMP stops all physics while the game is paused.
-                            // Un-pause it (like SkyrimSouls does for other menus), one frame later so the pause is counted first.
-                            RunOnMain(UnpauseRaceMenu);
-                        }
-                    }
-                    if (!a_event->opening) {
-                        std::scoped_lock lock(S().mutex);
-                        S().raceMenuLive = false;
+                    g_raceOpen = a_event->opening;
+                    if (a_event->opening) {
+                        StartRaceLive();  // does nothing unless you switched on physics in RaceMenu
                     }
                     if (!a_event->opening) {
                         // RaceMenu rebuilds your character, which resets the physics file. Put the tuning back.
@@ -995,6 +1168,7 @@ namespace Tuner
         snap.paused = g_paused.load();
         snap.raceMenuOpen = RaceMenuOpen();
         snap.raceMenuLive = S().raceMenuLive;
+        snap.racePauses = S().racePauses;
         snap.cbpcFiles = S().cbpcFiles;
         snap.cbpcStatus = S().cbpcStatus;
         snap.measured = S().measured;

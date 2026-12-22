@@ -257,12 +257,18 @@ namespace PhysicsXml
 
         const Axis3 kOnes{ 1.0f, 1.0f, 1.0f };
 
-        // "Real size" for parts that hang: they get real weight (gravity the file leaves out), and the springs already
-        // carry most of it while standing, because the body you made in BodySlide is drawn hanging already.
-        // So standing looks almost the same, but jumping, bending over and lying down show the weight.
-        constexpr float kRealGravity = 0.6f;
-        constexpr float kCarried = 0.65f;       // this share of the drop is already in the body's shape
-        constexpr float kRealDamping = 0.2f;    // share of critical damping: a few swings, then still
+        // "Real size" for parts that hang: full gravity, like everything else in the world.
+        // The body you made in BodySlide is drawn hanging already, so the springs carry most of the pull while you
+        // stand upright. What's left to see grows with the size: twice the volume hangs about 1.6x as far.
+        // As soon as you bend, lie down or jump, the full weight shows.
+        constexpr float kRealGravity = 1.0f;
+        constexpr float kRealDamping = 0.18f;   // share of critical damping: one or two swings, then still
+
+        constexpr float kSwingRoom = 5.0f;      // room to swing further down than it rests, game units at normal size
+        constexpr float kRiseRoom = 3.0f;       // room to rise above its modeled place
+
+        // how far a part of normal size visibly sinks while standing, in game units
+        float RealSink(Part a_part) { return a_part == Part::Breasts ? 1.4f : 0.8f; }
 
         bool HasRealWeight(const SizeTune& a_size, const PartTune& a_t, Part a_part)
         {
@@ -325,6 +331,7 @@ namespace PhysicsXml
             float pullPlain = 0.0f;      // ... without the extra gravity "Let it hang" asked for
             float sizeMass = 1.0f;       // how much heavier "Real size" made it
             float sharedBy = 1.0f;       // how many springs hold this bone together
+            float heavy = 1.0f;          // your "Heaviness"
             bool  sized = false;         // "Real size" is on
             bool  realWeight = false;    // ... and gives this part real weight
             bool  anchored = true;       // tied to the skeleton (not to another moving bone)
@@ -386,8 +393,11 @@ namespace PhysicsXml
             const float usable = limited && a_load.massBefore > 0.0f ? a_cap * a_load.massBefore : big;
             const float target = a_t.hang > 0.0f ? HangTarget(a_t, a_part, a_room, a_load.anchored) : 0.0f;
             // Bigger parts are held by more tissue. With the same springs, 6x the mass would swing in slow motion.
-            // Springs grow almost as much as the mass, so big parts swing only a little slower than small ones.
-            const float sizeSpring = a_load.sized ? std::pow(a_load.sizeMass, 5.0f / 6.0f) : 1.0f;
+            // Springs grow with it, only a bit less than the mass, so big parts swing slower but don't float.
+            // "Heaviness" decides how much slower: heavy things take their time.
+            const float sizeSpring = !a_load.sized    ? 1.0f :
+                                     a_load.realWeight ? std::pow(a_load.sizeMass, std::clamp(1.0f - 0.45f * a_load.heavy, 0.35f, 1.0f)) * (1.0f - 0.15f * a_load.heavy) :
+                                                         std::pow(a_load.sizeMass, 5.0f / 6.0f);
             const bool  weightChanged = std::abs(a_load.massNow - a_load.massBefore) > 1e-6f * a_load.massBefore;
             for (int i = 0; i < 3; ++i) {
                 auto attr = attrOf("linearStiffness", i);
@@ -446,16 +456,37 @@ namespace PhysicsXml
                         }
                     }
                 }
-                if (a_load.realWeight && held > 0.0f && along > 0.05f) {
+                if (a_load.realWeight && held > 0.0f) {
                     const float side = a_load.sag[i] > 0.0f ? 1.0f : -1.0f;
+                    const float sink = RealSink(a_part) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f) * (a_load.anchored ? 1.0f : 0.35f);
                     const float drop = a_load.pull / a_load.sharedBy * along / held;
-                    AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"),
-                        Axis3{ i == 0 ? -side * drop * kCarried : 0.0f, i == 1 ? -side * drop * kCarried : 0.0f, i == 2 ? -side * drop * kCarried : 0.0f }, a_changed);
-                    const float room = drop * (1.0f - kCarried) * 2.0f;  // rests in the middle of its room, not on the stop
-                    const char* tag = side > 0.0f ? "linearUpperLimit" : "linearLowerLimit";
+                    if (along > 0.05f && drop > sink * along) {
+                        Axis3 lift{ 0, 0, 0 };
+                        lift[i] = -side * (drop - sink * along);
+                        AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), lift, a_changed);
+                    }
+                    // Room to show the weight. Body files leave more room up than down (made for almost no gravity), so a
+                    // heavy part slams into the bottom and gets thrown up. Heavy things do the opposite: lots of room to
+                    // drop, little to fly up. The sides get enough to lean over when you bend or lie down.
                     const float lo = number("linearLowerLimit", i), hi = number("linearUpperLimit", i);
-                    if (lo <= hi && along > 0.5f && (side > 0.0f ? hi : -lo) < room) {
-                        if (auto a = attrOf(tag, i)) SetAttr(a, side > 0.0f ? hi : lo, side * room, a_changed, a_spring.child(tag));
+                    const bool  locked = lo > hi || (lo == 0.0f && hi == 0.0f);
+                    if (!locked) {
+                        auto set = [&](const char* a_tag, float a_old, float a_new) {
+                            if (a_new != a_old) {
+                                if (auto a = attrOf(a_tag, i)) SetAttr(a, a_old, a_new, a_changed, a_spring.child(a_tag));
+                            }
+                        };
+                        const float size = std::cbrt(a_load.sizeMass) * (a_load.anchored ? 1.0f : 0.35f);
+                        const float roomDown = side > 0.0f ? hi : -lo;
+                        const float roomUp = side > 0.0f ? -lo : hi;
+                        float       down = std::max(roomDown, sink * 0.8f);
+                        float       up = std::max(roomUp, sink * 0.8f);
+                        if (along > 0.5f) {
+                            down = std::max(roomDown, sink + kSwingRoom * size);
+                            up = std::min(roomUp, std::max(kRiseRoom * size, 0.5f));
+                        }
+                        set("linearUpperLimit", hi, side > 0.0f ? down : up);
+                        set("linearLowerLimit", lo, side > 0.0f ? -up : -down);
                     }
                 }
             }
@@ -1131,6 +1162,7 @@ namespace PhysicsXml
                     load.sharedBy = static_cast<float>(std::max<std::ptrdiff_t>(1, moving >= 0 ? std::ranges::count(movingOf, moving) : 1));
                     load.sized = a_tuning.size.enabled && a_tuning.size.effect > 0.05f && moving >= 0;
                     load.sizeMass = a_mass ? (*a_mass)[static_cast<int>(spring.part)] : 1.0f;
+                    load.heavy = a_tuning.size.heavy;
                     load.realWeight = load.sized && HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(spring.part)], spring.part);
                     load.pull = moving >= 0 ? carried[moving] : 0.0f;
                     load.pullPlain = moving >= 0 ? carriedPlain[moving] : 0.0f;

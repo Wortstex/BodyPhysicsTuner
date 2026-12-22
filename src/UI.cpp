@@ -33,7 +33,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.6.2";
+        constexpr const char* kVersion = "2.7.0";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -221,10 +221,11 @@ namespace UI
             "WHAT IT IS\n"
             "Measures how big each part really is on your character (BodySlide, RaceMenu and weight together) and gives it the "
             "physics of that size: twice the volume = twice the weight.\n\n"
-            "The springs and the damping grow with it, like real tissue does. So big parts move heavily and swing a little slower, "
-            "but they don't float around in slow motion.\n\n"
-            "Breasts and butt also get real gravity. Standing, they look almost the same (the body is already drawn hanging). "
-            "You notice the weight when you jump, bend over or lie down.\n\n"
+            "The springs and the damping grow with it, like real tissue does, but a bit less than the weight. So big parts start later, "
+            "swing slower and take longer to stop.\n\n"
+            "Breasts and butt also get full real gravity: they hang lower the bigger they are, lean with you when you bend over or "
+            "lie down, and drop instead of being thrown up when you land.\n\n"
+            "Too much or too little? Use Heaviness below.\n\n"
             "Real gravity or Let it hang on a part's own tab take over for that part.\n\n"
             "Parts that measure less than 50 ml are left alone." };
         constexpr Help kEffectHelp{ "Size effect",
@@ -234,6 +235,13 @@ namespace UI
             "HIGHER: size matters even more (exaggerated).\n"
             "LOWER: size matters less. 0 = size has no effect.\n\n"
             "EXAMPLE: 0.5 = twice the volume gives about 1.4x the weight." };
+        constexpr Help kHeavyHelp{ "Heaviness",
+            "WHAT IT IS\n"
+            "How heavy the breasts and butt FEEL. It changes how low they hang and how slowly they swing. The weight itself comes from the size.\n\n"
+            "HIGHER: hangs lower, slower and lazier swing.\n"
+            "LOWER: stays in place, quicker and lighter swing.\n\n"
+            "EXAMPLE: floats like slow motion? Try 0.6. Still too light? Try 1.4.\n\n"
+            "The bigger the part, the more this does. It does nothing on a part that uses Real gravity or Let it hang." };
         constexpr Help kNormalHelp{ "Normal size",
             "WHAT IT IS\n"
             "The volume that counts as x1. Bigger than that gets heavier, smaller gets lighter. NPCs are compared to the same numbers.\n"
@@ -1533,6 +1541,12 @@ namespace UI
                 g_changed = true;
             }
             HelpMarker(kEffectHelp.label, kEffectHelp.text);
+            Label(kHeavyHelp.label, 8.0f);
+            SliderFloat("##sizeHeavy", &g_working.size.heavy, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (IsItemDeactivatedAfterEdit()) {
+                g_changed = true;
+            }
+            HelpMarker(kHeavyHelp.label, kHeavyHelp.text);
             EndDisabled();
 
             Spacing();
@@ -1900,18 +1914,24 @@ namespace UI
             HelpMarker("Run physics in RaceMenu",
                 "WHY NOTHING MOVES IN RACEMENU\nRaceMenu pauses the game, and FSMP (by design) stops ALL physics while the game is paused "
                 "and while RaceMenu is open. So even with your tuning on, nothing can move there.\n\n"
-                "THIS OPTION un-pauses RaceMenu (the same trick SkyrimSouls uses for other menus), so FSMP keeps simulating and you see the "
-                "physics while you edit.\n\n"
+                "THIS OPTION keeps RaceMenu un-paused, checked every frame, so FSMP keeps simulating and you see the physics while you edit. "
+                "Other mods can add their own pause there (for example overlays made with PrismaUI). Those are removed too.\n\n"
+                "It pauses normally while the console, a message box or a loading screen is open. You can switch this on and off while "
+                "RaceMenu is open.\n\n"
                 "DOWNSIDES: the world keeps running while you're in RaceMenu (time passes, NPCs act). It is experimental: if RaceMenu "
                 "misbehaves or crashes, turn it off.");
             if (a_snap.raceMenuOpen) {
                 TextColored(a_snap.raceMenuLive ? kGreen : kYellow, "%s", a_snap.raceMenuLive ? "RaceMenu is running live right now." : "RaceMenu is paused right now.");
+                if (a_snap.raceMenuLive && a_snap.racePauses > 1) {
+                    TextDisabled("Another mod keeps pausing it (%d times in the last 5 seconds). I keep removing that.", a_snap.racePauses);
+                }
             }
             HelpMarker("RaceMenu",
                 "WHAT IT IS\nRaceMenu rebuilds your character every time you move a slider there, and that puts back the original physics file.\n\n"
                 "PAUSE: the tuner stays out of RaceMenu and puts your tuning back after you close it (after the delay below).\n"
                 "KEEP ON: the tuner checks every second while RaceMenu is open; when RaceMenu has reset the physics, it waits the "
-                "delay below (so RaceMenu and other mods can finish) and then puts your tuning back.\n\n"
+                "delay below (so RaceMenu and other mods can finish) and then puts your tuning back. If it gets reset again and again, "
+                "it waits longer each time, so the physics isn't restarted constantly.\n\n"
                 "If RaceMenu ever crashes with KEEP ON, switch back to PAUSE or raise the delay.");
             Label("Delay", 8.0f);
             if (SliderFloat("##raceDelay", &settings.raceMenuDelay, 0.5f, 10.0f, "%.1f seconds", ImGuiSliderFlags_AlwaysClamp)) {
