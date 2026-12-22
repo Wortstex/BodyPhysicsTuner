@@ -33,7 +33,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.6.0";
+        constexpr const char* kVersion = "2.6.1";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -973,7 +973,7 @@ namespace UI
                                       "there is no second shape for them to rest on. To make them sit ON the body you need a separate "
                                       "collision mesh for the torso (a 'virtual body' proxy), which has to be added to the body's .nif "
                                       "in Outfit Studio - this tool can't create meshes. What you CAN do here: let them collide with other "
-                                      "shapes (other characters, clothing, hair, virtual bodies) using the grid below.");
+                                      "shapes (other characters, clothing, hair, virtual bodies) using the list below.");
                 }
             }
 
@@ -1008,51 +1008,83 @@ namespace UI
                     TextDisabled("%s", "already a shape");
                 }
                 HelpMarker("Mesh name", "The name of the mesh (shape) exactly as it appears in Outfit Studio's mesh list or NifSkope. "
-                                        "Capital letters matter. It also becomes the mesh's collision tag, so it shows up in the grid below.");
+                                        "Capital letters matter. It also becomes the mesh's collision tag, so it shows up in the list below.");
             }
 
             // ---------------- who touches whom ----------------
             if (shapes.size() >= 2) {
                 SeparatorText("Who touches whom");
-                TextWrapped("%s", "Tick a box to make two shapes collide, untick to let them pass through. It changes both shapes' rules at once.");
-                const int n = static_cast<int>(shapes.size());
-                if (BeginTable("##touch", n + 1, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX)) {
-                    TableSetupColumn("");
-                    for (const auto& shape : shapes) {
-                        TableSetupColumn(shape.name.c_str());
-                    }
-                    TableHeadersRow();
-                    for (int i = 0; i < n; ++i) {
-                        TableNextRow();
-                        TableNextColumn();
-                        Text("%s", shapes[i].name.c_str());
-                        for (int j = 0; j < n; ++j) {
-                            TableNextColumn();
-                            PushID(i * 1000 + j);
-                            if (i == j) {
-                                TextDisabled("%s", "  -");
-                                SetItemTooltip("%s", "A shape never collides with itself.");
-                            } else {
-                                const auto tuneI = TuneOf(shapes[i].name);
-                                const auto tuneJ = TuneOf(shapes[j].name);
-                                bool on = Lets(shapes[i], tuneI, shapes[j]) && Lets(shapes[j], tuneJ, shapes[i]);
-                                const bool whitelist = !shapes[i].canCollideTags.empty() || !shapes[j].canCollideTags.empty();
-                                BeginDisabled(whitelist);
-                                if (Checkbox("##pair", &on)) {
-                                    SetLets(shapes[i], shapes[j], on);
-                                    SetLets(shapes[j], shapes[i], on);
-                                    g_changed = true;
-                                }
-                                EndDisabled();
-                                SetItemTooltip("%s", whitelist ? "One of these shapes uses an 'only collide with' list; change it in the file itself." :
-                                                     (on ? "These two collide. Untick to let them pass through." : "These pass through each other. Tick to make them collide."));
-                            }
-                            PopID();
+                static std::string chosen[Tuner::kChannels];
+                auto&              pick = chosen[g_channel];
+                auto               current = std::ranges::find_if(shapes, [&](const auto& s2) { return s2.name == pick; });
+                if (current == shapes.end()) {
+                    // start with your own mesh (the last one) if there is one
+                    current = extraNames.empty() ? shapes.begin() : std::prev(shapes.end());
+                    pick = current->name;
+                }
+                Label("Shape", 8.0f);
+                if (BeginCombo("##touchShape", pick.c_str())) {
+                    for (auto it = shapes.begin(); it != shapes.end(); ++it) {
+                        if (Selectable(it->name.c_str(), it == current)) {
+                            current = it;
+                            pick = it->name;
                         }
                     }
-                    EndTable();
+                    EndCombo();
                 }
-                TextDisabled("%s", "If a pair starts shaking after you tick it, raise 'Sink-in allowed' on those shapes, or untick it again.");
+                HelpMarker("Who touches whom",
+                    "Pick a shape, then tick everything it should bump into. Unticked = they pass through each other. "
+                    "It changes the rules of both shapes at once, so it's the same from either side.\n\n"
+                    "EXAMPLE: VirtualTorso with only 3BCA_Breast ticked = a chest wall for the breasts that leaves everything else alone.\n\n"
+                    "Greyed out: two fixed shapes can never collide, so a tick would do nothing.");
+
+                // does anything in this shape move by physics? (unknown counts as yes)
+                auto moves = [&](const std::string& a_name) {
+                    for (const auto& r : a_snap.shapeReports) {
+                        if (SameTag(r.name, a_name) && r.found) {
+                            return r.moves;
+                        }
+                    }
+                    return true;
+                };
+                auto touches = [&](const PhysicsXml::ShapeInfo& a_a, const PhysicsXml::ShapeInfo& a_b) {
+                    return Lets(a_a, TuneOf(a_a.name), a_b) && Lets(a_b, TuneOf(a_b.name), a_a);
+                };
+                auto setPair = [&](const PhysicsXml::ShapeInfo& a_a, const PhysicsXml::ShapeInfo& a_b, bool a_on) {
+                    SetLets(a_a, a_b, a_on);
+                    SetLets(a_b, a_a, a_on);
+                    g_changed = true;
+                };
+                auto usable = [&](const PhysicsXml::ShapeInfo& a_other) {
+                    return a_other.canCollideTags.empty() && current->canCollideTags.empty() && (moves(current->name) || moves(a_other.name));
+                };
+
+                Text("%s touches:", pick.c_str());
+                SameLine();
+                if (SmallButton("Nothing")) {
+                    for (const auto& other : shapes) {
+                        if (other.name != pick && usable(other) && touches(*current, other)) {
+                            setPair(*current, other, false);
+                        }
+                    }
+                }
+                Flow flow;
+                for (const auto& other : shapes) {
+                    if (other.name == pick) {
+                        continue;  // a shape never collides with itself
+                    }
+                    flow.Next(other.name.c_str());
+                    PushID(other.name.c_str());
+                    const bool ok = usable(other);
+                    bool       on = ok && touches(*current, other);
+                    BeginDisabled(!ok);
+                    if (Checkbox(other.name.c_str(), &on)) {
+                        setPair(*current, other, on);
+                    }
+                    EndDisabled();
+                    PopID();
+                }
+                TextDisabled("%s", "Shapes with the same tag are switched together. If a pair starts shaking, raise 'Sink-in allowed' on it, or untick it.");
             }
 
             // ---------------- each shape ----------------
