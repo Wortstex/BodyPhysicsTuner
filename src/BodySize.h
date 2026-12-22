@@ -55,6 +55,10 @@ namespace BodySize
     // Empty if the actor isn't upright right now or its skeleton isn't loaded.
     std::vector<Axis3> SagDirections(RE::Actor* a_actor, const PhysicsXml::File& a_file);
 
+    // For every spring that holds a breast: an unused bone of the skeleton that can support it (for PhysicsXml::Env).
+    // Empty name = none that is safe to use. a_why (optional) says what was found.
+    std::vector<std::string> HelperBones(RE::Actor* a_actor, const PhysicsXml::File& a_file, std::string* a_why = nullptr);
+
     // Where a body part really is on the skinned mesh right now (main thread only)
     struct Highlight
     {

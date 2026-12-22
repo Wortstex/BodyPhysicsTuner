@@ -524,6 +524,84 @@ namespace BodySize
         return out;
     }
 
+    std::vector<std::string> HelperBones(RE::Actor* a_actor, const PhysicsXml::File& a_file, std::string* a_why)
+    {
+        std::vector<std::string> out(a_file.springs.size());
+        auto  why = [&](std::string a_text) { if (a_why) *a_why = std::move(a_text); };
+        auto* root = a_actor ? a_actor->Get3D(false) : nullptr;
+        if (!root) {
+            why("your character isn't loaded");
+            return out;
+        }
+        if (!PhysicsXml::HasSimpleBreasts(a_file)) {
+            why("this body isn't built like 3BA");
+            return out;
+        }
+        // bones that any mesh on the character is attached to (clothing made for older bodies could use one)
+        std::unordered_set<std::string> used;
+        RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+            SkinView view;
+            if (Open(a_geometry, view)) {
+                for (std::uint32_t b = 0; b < view.boneCount; ++b) {
+                    if (auto* bone = view.skin->bones[b]) {
+                        used.insert(Lower(bone->name.c_str()));
+                    }
+                }
+            }
+            return RE::BSVisit::BSVisitControl::kContinue;
+        });
+        int found = 0;
+        why("no spare bone in the skeleton (XP32 / XPMSSE has one)");
+        for (std::size_t i = 0; i < a_file.springs.size(); ++i) {
+            if (!PhysicsXml::HoldsBreast(a_file, i)) {
+                continue;
+            }
+            const auto& spring = a_file.springs[i];
+            const auto  frame = PhysicsXml::FrameOf(a_file, i);
+            const auto& movingName = frame.movingIsA ? spring.bodyA : spring.bodyB;
+            const auto& stillName = frame.movingIsA ? spring.bodyB : spring.bodyA;
+            const int   side = SideOf(movingName);
+            if (side == 0) {
+                continue;
+            }
+            const std::string name = side == 1 ? "NPC L ScaleBreast" : "NPC R ScaleBreast";
+            auto*             object = root->GetObjectByName(name);
+            auto*             node = object ? object->AsNode() : nullptr;
+            auto*             moving = root->GetObjectByName(movingName);
+            auto*             still = root->GetObjectByName(stillName);
+            if (!node || !moving || !still) {
+                continue;
+            }
+            // it must be an empty end of the skeleton that nothing else uses
+            bool empty = true;
+            for (auto& child : node->GetChildren()) {
+                empty = empty && !child;
+            }
+            const bool inFile = std::ranges::any_of(a_file.bones, [&](const PhysicsXml::Bone& b) { return Lower(b.name) == Lower(name); });
+            if (!empty || inFile || used.contains(Lower(name))) {
+                why("the spare bone is used by something else (clothing or another mod)");
+                continue;
+            }
+            // the breast bone must point the same way as the bone it hangs on (within about 15 degrees)
+            float same = 0.0f;
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    same += moving->world.rotate.entry[r][c] * still->world.rotate.entry[r][c];
+                }
+            }
+            if ((same - 1.0f) * 0.5f < 0.966f) {
+                why("the breast bones of this skeleton point in different directions");
+                continue;
+            }
+            out[i] = name;
+            ++found;
+        }
+        if (found > 0) {
+            why("");
+        }
+        return out;
+    }
+
     Highlight HighlightPart(RE::Actor* a_actor, const std::shared_ptr<const PhysicsXml::File>& a_file, int a_part, RE::FormID a_addon)
     {
         Highlight out;

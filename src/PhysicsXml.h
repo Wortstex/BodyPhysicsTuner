@@ -86,6 +86,8 @@ namespace PhysicsXml
         // For each spring of File::springs: how its X/Y/Z position numbers change when the part drops one
         // unit toward the real floor. Empty = unknown, a sensible guess is used.
         std::vector<Axis3> sag;
+        // For each spring: an unused bone that can help to hold this part ("Real size", breasts). Empty = none.
+        std::vector<std::string> helper;
     };
 
     // How a spring's numbers are laid out
@@ -129,6 +131,10 @@ namespace PhysicsXml
         const std::array<float, kPartCount>* a_mass = nullptr, const std::array<float, kPartCount>* a_room = nullptr, const Env* a_env = nullptr);
 
     SpringFrame           FrameOf(const File& a_file, std::size_t a_spring);
+    // This spring ties a moving breast bone to the skeleton
+    bool                  HoldsBreast(const File& a_file, std::size_t a_spring);
+    // Built like 3BA: one spring per side holds the breast, the other breast bones hang on that one
+    bool                  HasSimpleBreasts(const File& a_file);
     bool                  IsSoftbody(const File& a_file);  // SOFTBODY's file (many small bones instead of 3)
     std::vector<RawValue> BoneValues(const File& a_file, std::size_t a_bone);
     std::vector<RawValue> SpringValues(const File& a_file, std::size_t a_spring);

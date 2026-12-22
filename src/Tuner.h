@@ -68,6 +68,7 @@ namespace Tuner
         BodySize::Sizes measured{};   // last measurement of your body (0 = not found)
         BodySize::Sizes normal{};     // the size that counts as x1
         BodySize::Scale scale{};      // what that did to the physics
+        std::string     support;  // how "Real size" holds the breasts; empty = with the helper bone
         bool            hasMeasured = false;
     };
 

@@ -78,6 +78,8 @@ namespace Tuner
             BodySize::Sizes measured{};
             BodySize::Sizes normal = Settings::DefaultNormal();
             BodySize::Scale scale{};
+            std::string     support;
+            bool            supportKnown = false;
             bool            hasMeasured = false;
 
             std::string   sessionTag;
@@ -427,6 +429,20 @@ namespace Tuner
             BodySize::Scale scale;
             PhysicsXml::Env env;
             env.capPerMass = CapPerMass();
+            std::string support;
+            env.helper = BodySize::HelperBones(a_player, a_file, &support);
+            if (a_ch == kBody && a_tune.size.enabled) {
+                bool changed = false;
+                {
+                    std::scoped_lock lock(S().mutex);
+                    changed = !S().supportKnown || S().support != support;
+                    S().support = support;
+                    S().supportKnown = true;
+                }
+                if (changed) {
+                    logger::info("Real size, breasts: {}", support.empty() ? "held by a helper bone (soft above, firm below)" : "springy stop instead of a helper bone, because " + support);
+                }
+            }
             {
                 std::scoped_lock lock(S().mutex);
                 auto& slot = S().slots[a_ch];
@@ -694,6 +710,14 @@ namespace Tuner
             int               rebuilds = 0;
             double            report = 0.0;
             const void*       body = nullptr;
+            // what the physics really does
+            std::string       bone;                  // a moving body bone to watch
+            int               moved = 0, resting = 0, flips = 0, turns = 0, roots = 0;
+            bool              wasMoved = false;
+            float             maxTurn = 0.0f;
+            const void*       top = nullptr;
+            RE::NiMatrix3     facing;
+            bool              known = false;
         };
 
         RaceLive g_race;
@@ -757,6 +781,63 @@ namespace Tuner
             S().raceMenuLive = false;
         }
 
+        std::string CameraNote()
+        {
+            auto* camera = RE::PlayerCamera::GetSingleton();
+            if (!camera || !camera->currentState) {
+                return "";
+            }
+            return std::format(", camera state {}, weapon {}", static_cast<int>(camera->currentState->id), camera->GetRuntimeData2().isWeapSheathed ? "away" : "drawn");
+        }
+
+        // Is the physics really moving the body right now? FSMP writes a bone's place in the world, the game puts it back
+        // where the animation wants it. Flicker shows as switching between the two.
+        void WatchBones(RE::PlayerCharacter* a_player)
+        {
+            auto* root = a_player->Get3D(false);
+            if (!root) {
+                return;
+            }
+            if (g_race.bone.empty()) {
+                std::scoped_lock lock(S().mutex);
+                if (const auto& file = S().slots[kBody].file) {
+                    for (std::size_t i = 0; i < file->springs.size() && g_race.bone.empty(); ++i) {
+                        if (PhysicsXml::HoldsBreast(*file, i)) {
+                            g_race.bone = PhysicsXml::FrameOf(*file, i).movingIsA ? file->springs[i].bodyA : file->springs[i].bodyB;
+                        }
+                    }
+                }
+            }
+            if (auto* node = g_race.bone.empty() ? nullptr : root->GetObjectByName(g_race.bone); node && node->parent) {
+                const auto animated = node->parent->world * node->local;
+                const bool moved = animated.translate.GetDistance(node->world.translate) > 0.02f;
+                ++(moved ? g_race.moved : g_race.resting);
+                g_race.flips += g_race.known && moved != g_race.wasMoved ? 1 : 0;
+                g_race.wasMoved = moved;
+            }
+            const RE::NiAVObject* top = root;
+            while (top->parent) {
+                top = top->parent;
+            }
+            g_race.roots += g_race.known && top != g_race.top ? 1 : 0;
+            g_race.top = top;
+            if (auto* npc = root->GetObjectByName("NPC")) {
+                if (g_race.known) {
+                    float same = 0.0f;
+                    for (int r = 0; r < 3; ++r) {
+                        for (int c = 0; c < 3; ++c) {
+                            same += npc->world.rotate.entry[r][c] * g_race.facing.entry[r][c];
+                        }
+                    }
+                    const float degrees = std::acos(std::clamp((same - 1.0f) * 0.5f, -1.0f, 1.0f)) * 57.2958f;
+                    g_race.maxTurn = std::max(g_race.maxTurn, degrees);
+                    g_race.turns += degrees > 9.0f ? 1 : 0;  // FSMP: 10 radians per second = 9.5 degrees per frame at 60 FPS
+                }
+                g_race.facing = npc->world.rotate;
+                g_race.known = true;
+            }
+        }
+
         // once per frame, inside the game's update and before FSMP checks for a pause
         void RaceLiveFrame()
         {
@@ -772,6 +853,10 @@ namespace Tuner
                 g_race.logged = g_race.pauses = g_race.noTime = g_race.frames = g_race.rebuilds = 0;
                 g_race.report = NowSeconds();
                 g_race.body = nullptr;
+                g_race.bone.clear();
+                g_race.known = false;
+                g_race.moved = g_race.resting = g_race.flips = g_race.turns = g_race.roots = 0;
+                g_race.maxTurn = 0.0f;
                 logger::info("RaceMenu: live physics on");
                 std::scoped_lock lock(S().mutex);
                 S().raceMenuLive = true;
@@ -822,6 +907,7 @@ namespace Tuner
                     ++g_race.rebuilds;
                 }
                 g_race.body = body;
+                WatchBones(player);
             }
             if (const auto now = NowSeconds(); now - g_race.report >= 5.0) {
                 logger::info("RaceMenu, last {:.0f} s: {} frames, {} pauses removed, {} frames without time, character rebuilt {}x, {} menus may pause",
@@ -832,6 +918,14 @@ namespace Tuner
                 }
                 g_race.report = now;
                 g_race.frames = g_race.pauses = g_race.noTime = g_race.rebuilds = 0;
+                logger::info("          {}: moved by physics in {} frames, at rest in {}, switched {}x | big turns {} (fastest {:.0f} degrees per frame), 3D root changed {}x{}",
+                    g_race.bone.empty() ? "no bone" : g_race.bone, g_race.moved, g_race.resting, g_race.flips, g_race.turns, g_race.maxTurn, g_race.roots,
+                    CameraNote());
+                if (g_race.turns > 0) {
+                    logger::info("          Those turns are faster than FSMP's 'Limit Rotations' allows. If physics flickers, switch that off in FSMP's own menu.");
+                }
+                g_race.moved = g_race.resting = g_race.flips = g_race.turns = g_race.roots = 0;
+                g_race.maxTurn = 0.0f;
             }
         }
 
@@ -1175,6 +1269,7 @@ namespace Tuner
         snap.normal = S().normal;
         snap.scale = S().scale;
         snap.hasMeasured = S().hasMeasured;
+        snap.support = S().support;
         return snap;
     }
 

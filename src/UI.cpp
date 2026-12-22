@@ -33,7 +33,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.7.0";
+        constexpr const char* kVersion = "2.8.0";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -221,10 +221,11 @@ namespace UI
             "WHAT IT IS\n"
             "Measures how big each part really is on your character (BodySlide, RaceMenu and weight together) and gives it the "
             "physics of that size: twice the volume = twice the weight.\n\n"
-            "The springs and the damping grow with it, like real tissue does, but a bit less than the weight. So big parts start later, "
-            "swing slower and take longer to stop.\n\n"
-            "Breasts and butt also get full real gravity: they hang lower the bigger they are, lean with you when you bend over or "
-            "lie down, and drop instead of being thrown up when you land.\n\n"
+            "The springs grow with it too, like real tissue does, but less than the weight. So big parts swing slower and further, small ones "
+            "quicker and less.\n\n"
+            "Breasts and butt also get full real gravity: they hang lower the bigger they are and lean with you when you bend over or lie down.\n\n"
+            "Breasts copy measurements of a real one: soft while it rises, caught firmly when it drops. (Bodies built like 3BA. Others use one "
+            "spring that is equal both ways.)\n\n"
             "Too much or too little? Use Heaviness below.\n\n"
             "Real gravity or Let it hang on a part's own tab take over for that part.\n\n"
             "Parts that measure less than 50 ml are left alone." };
@@ -1548,6 +1549,19 @@ namespace UI
             }
             HelpMarker(kHeavyHelp.label, kHeavyHelp.text);
             EndDisabled();
+            if (g_working.size.enabled && a_snap.hasMeasured) {
+                if (a_snap.support.empty()) {
+                    TextColored(kGreen, "%s", "Breast support: full (soft above, firm below)");
+                } else {
+                    TextColored(kYellow, "Breast support: simple, because %s", a_snap.support.c_str());
+                }
+                HelpMarker("Breast support",
+                    "WHAT IT IS\nA real breast is held by two things: soft tissue while it rises, and tight skin and ligaments when it drops "
+                    "(measured: about 9x as stiff). That is what makes it look heavy.\n\n"
+                    "FULL: the tuner uses an empty bone of your skeleton to copy that.\n"
+                    "SIMPLE: that bone isn't available, so a springy stop does the firm part. Running looks almost the same, but hard landings "
+                    "don't sink in as far.");
+            }
 
             Spacing();
             if (!a_snap.hasMeasured) {
@@ -2214,7 +2228,7 @@ namespace UI
             SetItemTooltip("%s", "Switch between the file's original physics and your tuning to see the difference.");
 
             if (unsaved) {
-                TextColored(kYellow, "%s", "Unsaved changes");
+                TextColored(kYellow, "%s", "Not saved yet: these changes are gone when you close the game. Press Save to keep them.");
             }
             TextDisabled("Body Physics Tuner %s - right-click a slider for your own range, Ctrl+click to type a number.", kVersion);
 

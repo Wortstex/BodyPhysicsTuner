@@ -33,6 +33,8 @@ Want a part to hang lower? Use **Let it hang**. The green line below the sliders
   (backed up first) and affects everyone using it. **Restore original CBPC file** undoes it.
 - Another mod keeps switching your physics file (for example Shape Physics)? The tuner puts its values on top a few times,
   then rests for a minute and tells you, instead of restarting your physics forever.
+- Real size (Size tab): breasts of 3BA-like bodies get a two-sided spring based on measurements of a real breast (Cai, Chen et al. 2018):
+  soft while rising, about 9x as firm when dropping. It uses the empty skeleton bones `NPC L/R ScaleBreast` (XP32 / XPMSSE) if nothing else does.
 - RaceMenu is safe: the tuner pauses while it's open and puts your tuning back afterwards. Optional: keep your tuning and live physics running in RaceMenu (Settings tab).
 - Logs: `Documents/My Games/Skyrim Special Edition/SKSE/BodyPhysicsTuner.log` (this session) and `BodyPhysicsTuner.prev.log` (the one before).
 - Something wrong? Press **Rescan**, or set **Use my tuning** to **Off**. The log is
