@@ -462,9 +462,9 @@ namespace PhysicsXml
                     put("angularStiffness", strength);
                     put("angularDamping", 2.0f * Lerp(kHeldCalm, kFreeTiltCalm, a_load.swing) * inertia * speed * a_t.calm * adv.angSpringDamping[axis]);
                     put("angularEquilibrium", turn * (rest - pulled));
-                    const float far = turn * (rest + room), back = -turn * upward;
-                    put("angularLowerLimit", std::min(far, back));
-                    put("angularUpperLimit", std::max(far, back));
+                    const float lowest = turn * (rest + room), highest = -turn * upward;
+                    put("angularLowerLimit", std::min(lowest, highest));
+                    put("angularUpperLimit", std::max(lowest, highest));
                     ChildOrCreate(a_spring, "angularStiffnessLimited").text().set("false");
                 }
             }
