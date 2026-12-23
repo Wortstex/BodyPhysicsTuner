@@ -167,7 +167,8 @@ struct Settings
     bool  raceMenuKeep = false;     // keep the tuning on while RaceMenu is open
     float raceMenuDelay = 2.0f;     // seconds to wait before (re)applying around RaceMenu
     bool  autoRecord = true;       // record 20 seconds of movement after the physics changed (for checking it outside the game)
-    bool  raceMenuLive = false;     // un-pause RaceMenu so physics runs there (experimental)
+    bool  raceMenuLive = false;     // physics runs in RaceMenu (experimental)
+    bool  raceMenuUnpause = false;  // the old way: let the whole game run behind RaceMenu
 
     // your own slider limits: slider id -> (min, max)
     std::map<std::string, std::pair<float, float>> ranges;

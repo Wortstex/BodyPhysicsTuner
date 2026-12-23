@@ -29,6 +29,7 @@ namespace
         case SKSE::MessagingInterface::kPostLoad:
             // every plugin is loaded now, so SKSE Menu Framework can be found
             UI::Register();
+            Frame::InstallEarly();  // before FSMP takes its place in the frame
             break;
         case SKSE::MessagingInterface::kDataLoaded:
             Settings::Get().Load();

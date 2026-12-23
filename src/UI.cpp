@@ -34,7 +34,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.10.0";
+        constexpr const char* kVersion = "2.11.0";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -239,8 +239,9 @@ namespace UI
             "EXAMPLE: 0.5 = twice the volume gives about 1.4x the weight." };
         constexpr Help kHeavyHelp{ "Heaviness",
             "WHAT IT IS\n"
-            "How low the breasts and butt hang, and a little how slowly they react. How much they move is the Swing slider.\n\n"
-            "HIGHER: hangs lower.\n"
+            "How low the breasts and butt hang, and a little how slowly they react. How much they move is the Swing slider.\n"
+            "Breasts get down mostly by tilting: the front points lower and the base stays closer to the chest, like on a real body.\n\n"
+            "HIGHER: hangs lower and tilts more.\n"
             "LOWER: stays closer to the shape you made in BodySlide.\n\n"
             "The bigger the part, the more this does. It does nothing on a part that uses Real gravity or Let it hang." };
         constexpr Help kSwingHelp{ "Swing",
@@ -1969,19 +1970,23 @@ namespace UI
             if (Checkbox("Run physics in RaceMenu (experimental)", &settings.raceMenuLive)) {
                 settings.Save();
             }
+            BeginDisabled(!settings.raceMenuLive);
+            if (Checkbox("Nothing moves? Un-pause the whole game instead", &settings.raceMenuUnpause)) {
+                settings.Save();
+            }
+            EndDisabled();
             Unindent(GetFontSize() * 1.5f);
             EndDisabled();
             HelpMarker("Run physics in RaceMenu",
-                "WHY NOTHING MOVES IN RACEMENU\nRaceMenu pauses the game, and FSMP (by design) stops ALL physics while the game is paused "
-                "and while RaceMenu is open. So even with your tuning on, nothing can move there.\n\n"
-                "THIS OPTION keeps RaceMenu un-paused, checked every frame, so FSMP keeps simulating and you see the physics while you edit. "
-                "Other mods can add their own pause there (for example overlays made with PrismaUI). Those are removed too.\n\n"
-                "It pauses normally while the console, a message box or a loading screen is open. You can switch this on and off while "
-                "RaceMenu is open.\n\n"
-                "DOWNSIDES: the world keeps running while you're in RaceMenu (time passes, NPCs act). It is experimental: if RaceMenu "
-                "misbehaves or crashes, turn it off.");
+                "WHY NOTHING MOVES IN RACEMENU\nRaceMenu pauses the game, and FSMP stops all physics while the game is paused.\n\n"
+                "THIS OPTION hides the pause from FSMP only. The game really stays paused, but the physics keeps running, so you see "
+                "it while you edit. Turning your character works the way it does without this option.\n\n"
+                "It stops while the console, a message box or a loading screen is open. You can switch it on and off while RaceMenu is open.\n\n"
+                "UN-PAUSE THE WHOLE GAME is the older way, for when nothing moves with the option above. Downsides: the world keeps "
+                "running behind RaceMenu (time passes, NPCs act), it can lag, and your character may refuse to turn.\n\n"
+                "It is experimental: if RaceMenu misbehaves or crashes, turn it off.");
             if (a_snap.raceMenuOpen) {
-                TextColored(a_snap.raceMenuLive ? kGreen : kYellow, "%s", a_snap.raceMenuLive ? "RaceMenu is running live right now." : "RaceMenu is paused right now.");
+                TextColored(a_snap.raceMenuLive ? kGreen : kYellow, "%s", a_snap.raceMenuLive ? "Physics is running in RaceMenu right now." : "Physics is paused in RaceMenu right now.");
                 if (a_snap.raceMenuLive && a_snap.racePauses > 1) {
                     TextDisabled("Another mod keeps pausing it (%d times in the last 5 seconds). I keep removing that.", a_snap.racePauses);
                 }

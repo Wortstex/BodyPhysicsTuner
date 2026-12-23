@@ -243,6 +243,7 @@ namespace Npcs
             env.capPerMass = Tuner::CapPerMass();
             env.sag = BodySize::SagDirections(actor, *bestFile);
             env.helper = BodySize::HelperBones(actor, *bestFile);
+            env.arm = BodySize::BreastArms(actor, *bestFile);
             const auto generated = PhysicsXml::Generate(*bestFile, tuning, &scale.mass, &scale.room, &env);
             const auto name = std::format("{:08X}_{}_{}.xml", a_id, tag, number);
             const auto newPath = std::format("{}\\{}", kNpcRel, name);

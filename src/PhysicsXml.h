@@ -88,6 +88,8 @@ namespace PhysicsXml
         std::vector<Axis3> sag;
         // For each spring: an unused bone that can help to hold this part ("Real size", breasts). Empty = none.
         std::vector<std::string> helper;
+        // For each spring that holds a breast: where the breast bone sits, seen from the bone it hangs on (0,0,0 = unknown)
+        std::vector<Axis3> arm;
     };
 
     // How a spring's numbers are laid out

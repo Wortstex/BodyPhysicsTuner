@@ -1,5 +1,9 @@
 #include "BodySize.h"
 
+#ifndef BPT_TEST
+#include "Frame.h"
+#endif
+
 namespace BodySize
 {
     namespace
@@ -536,6 +540,40 @@ namespace BodySize
                 sag[a] = frame.Sign() * (axis[a][0] * down[0] + axis[a][1] * down[1] + axis[a][2] * down[2]);
             }
             out.push_back(sag);
+        }
+        return out;
+    }
+
+    std::vector<Axis3> BreastArms(RE::Actor* a_actor, const PhysicsXml::File& a_file)
+    {
+        std::vector<Axis3> out(a_file.springs.size(), kZero3);
+        auto*              root = a_actor ? a_actor->Get3D(false) : nullptr;
+        if (!root || !PhysicsXml::HasSimpleBreasts(a_file)) {
+            return out;
+        }
+        for (std::size_t i = 0; i < a_file.springs.size(); ++i) {
+            if (!PhysicsXml::HoldsBreast(a_file, i)) {
+                continue;
+            }
+            const auto& spring = a_file.springs[i];
+            const auto  frame = PhysicsXml::FrameOf(a_file, i);
+            auto*       moving = root->GetObjectByName(frame.movingIsA ? spring.bodyA : spring.bodyB);
+            auto*       still = root->GetObjectByName(frame.movingIsA ? spring.bodyB : spring.bodyA);
+            if (!moving || !still || moving->parent != still) {
+                continue;
+            }
+            const auto  rest = Frame::RestLocal(moving);
+            const float x = frame.quat[0], y = frame.quat[1], z = frame.quat[2], w = frame.quat[3];
+            const auto& t = rest.translate;
+            out[i] = Axis3{
+                (1 - 2 * (y * y + z * z)) * t.x + 2 * (x * y + z * w) * t.y + 2 * (x * z - y * w) * t.z,
+                2 * (x * y - z * w) * t.x + (1 - 2 * (x * x + z * z)) * t.y + 2 * (y * z + x * w) * t.z,
+                2 * (x * z + y * w) * t.x + 2 * (y * z - x * w) * t.y + (1 - 2 * (x * x + y * y)) * t.z,
+            };
+            const float length = std::sqrt(out[i].x * out[i].x + out[i].y * out[i].y + out[i].z * out[i].z);
+            if (!(length > 0.5f && length < 20.0f)) {
+                out[i] = kZero3;
+            }
         }
         return out;
     }

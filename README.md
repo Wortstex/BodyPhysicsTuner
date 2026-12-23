@@ -37,7 +37,7 @@ Want a part to hang lower? Use **Let it hang**. The green line below the sliders
   soft while rising, about 9x as firm when dropping. It uses the empty skeleton bones `NPC L/R ScaleBreast` (XP32 / XPMSSE) if nothing else does.
 - Pose keeper: puts the physics pose back in frames where FSMP skips it (that showed as flicker), and can record your movement
   (Settings tab) to `BodyPhysicsTuner_motion.csv` in the log folder.
-- RaceMenu is safe: the tuner pauses while it's open and puts your tuning back afterwards. Optional: keep your tuning and live physics running in RaceMenu (Settings tab).
+- RaceMenu is safe: the tuner pauses while it's open and puts your tuning back afterwards. Optional: keep your tuning and live physics running in RaceMenu (Settings tab). The game stays paused there, only the physics keeps running.
 - Logs: `Documents/My Games/Skyrim Special Edition/SKSE/BodyPhysicsTuner.log` (this session) and `BodyPhysicsTuner.prev.log` (the one before).
 - Something wrong? Press **Rescan**, or set **Use my tuning** to **Off**. The log is
   `Documents\My Games\Skyrim Special Edition\SKSE\BodyPhysicsTuner.log`.

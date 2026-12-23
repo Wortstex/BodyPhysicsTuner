@@ -182,6 +182,8 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
                 raceMenuKeep = ToBool(value);
             } else if (key == "racemenulive") {
                 raceMenuLive = ToBool(value);
+            } else if (key == "racemenuunpause") {
+                raceMenuUnpause = ToBool(value);
             } else if (key == "racemenudelay") {
                 raceMenuDelay = std::clamp(ToFloat(value, 2.0f), 0.5f, 30.0f);
             }
@@ -306,6 +308,7 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << std::format("RaceMenuDelay = {:.2f}\n", raceMenuDelay);
     file << "AutoRecord = " << (autoRecord ? 1 : 0) << "\n";
     file << "RaceMenuLive = " << (raceMenuLive ? 1 : 0) << "\n";
+    file << "RaceMenuUnpause = " << (raceMenuUnpause ? 1 : 0) << "\n";
 
     if (!ranges.empty()) {
         file << "\n[Ranges]\n";

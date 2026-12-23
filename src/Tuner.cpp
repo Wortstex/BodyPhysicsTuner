@@ -432,6 +432,7 @@ namespace Tuner
             env.capPerMass = CapPerMass();
             std::string support;
             env.helper = BodySize::HelperBones(a_player, a_file, &support);
+            env.arm = BodySize::BreastArms(a_player, a_file);
             if (a_ch == kBody && a_tune.size.enabled) {
                 bool changed = false;
                 {
@@ -441,6 +442,7 @@ namespace Tuner
                     S().supportKnown = true;
                 }
                 if (changed) {
+                    logger::info("Real size, breasts tilt: {}", std::ranges::any_of(env.arm, [](const Axis3& a) { return a != kZero3; }) ? "yes" : "no (unusual skeleton, they only sink)");
                     logger::info("Real size, breasts: {}", support.empty() ? "held by a helper bone (soft above, firm below)" : "springy stop instead of a helper bone, because " + support);
                 }
             }
@@ -841,15 +843,20 @@ namespace Tuner
                 g_race.known = false;
                 g_race.turns = g_race.roots = 0;
                 g_race.maxTurn = 0.0f;
-                logger::info("RaceMenu: live physics on");
+                logger::info("RaceMenu: live physics on ({})", Frame::CanRunPaused() ? "the game stays paused, only the physics runs" : "the whole game is un-paused");
                 Frame::StartRecording(4.0f, 10.0f, "racemenu");
                 std::scoped_lock lock(S().mutex);
                 S().raceMenuLive = true;
             }
 
+            // Normal case: the game stays paused, and only FSMP is told that it isn't (see Frame.cpp). The un-pausing below is
+            // for setups where that isn't possible. It lets the whole world run behind RaceMenu, which stops your character
+            // from turning.
+            const bool unpause = !Frame::CanRunPaused();
+
             // 1. menus that ask for a pause
             int allowed = 0;
-            for (auto& entry : ui->menuStack) {
+            if (unpause) for (auto& entry : ui->menuStack) {
                 auto* menu = entry.get();
                 if (!menu || !menu->menuFlags.all(RE::IMenu::Flag::kPausesGame)) {
                     continue;
@@ -866,7 +873,7 @@ namespace Tuner
                 NotePause(name);
             }
             // 2. whatever is left was counted by a plugin directly (or taken back by one: then it's too low)
-            const int extra = static_cast<std::int32_t>(ui->numPausesGame) - allowed;
+            const int extra = unpause ? static_cast<std::int32_t>(ui->numPausesGame) - allowed : 0;
             if (extra != 0) {
                 ui->numPausesGame = static_cast<std::uint32_t>(allowed);
                 if (extra > 0) {
@@ -874,7 +881,7 @@ namespace Tuner
                 }
             }
             // 3. frozen time
-            if (allowed == 0 && main->GetRuntimeData().freezeTime) {
+            if (unpause && allowed == 0 && main->GetRuntimeData().freezeTime) {
                 main->GetRuntimeData().freezeTime = false;
                 if (extra <= 0) {
                     NotePause("frozen time");
@@ -1240,6 +1247,21 @@ namespace Tuner
         std::scoped_lock lock(S().mutex);
         const auto& slot = S().slots[kBody];
         return { slot.file, slot.tuningActive && slot.file, slot.activeFile, slot.inFlight || slot.pending || slot.fixing };
+    }
+
+    bool PhysicsDespitePause()
+    {
+        const auto& settings = Settings::Get();
+        auto*       ui = RE::UI::GetSingleton();
+        if (!ui || !g_raceOpen || !settings.raceMenuKeep || !settings.raceMenuLive || !RaceMenuOpen()) {
+            return false;
+        }
+        for (const auto name : { RE::LoadingMenu::MENU_NAME, RE::MainMenu::MENU_NAME, RE::Console::MENU_NAME, RE::JournalMenu::MENU_NAME, RE::MessageBoxMenu::MENU_NAME }) {
+            if (ui->IsMenuOpen(name)) {
+                return false;  // a real pause
+            }
+        }
+        return true;
     }
 
     bool InRaceMenu()

@@ -275,7 +275,7 @@ namespace PhysicsXml
         constexpr float kTissueCalmBelow = 0.10f;
         constexpr float kTissueMass = 0.34f;       // that breast compared to "normal" (500 ml each)
         constexpr float kTissueSide = 1.7f;        // forward and sideways: between the two (not measured by anyone I know of)
-        constexpr float kTissueRise = 2.8f;        // room above the modeled place, game units at normal size
+        constexpr float kTissueRise = 1.7f;        // room above the modeled place, game units at normal size
         constexpr float kTissueDrop = 9.0f;        // room downward past the resting place, if a helper bone catches it
         constexpr float kTissueStop = 0.2f;        // ... and without a helper bone: a springy stop just below it
         constexpr float kTissueStopBounce = 0.6f;
@@ -283,13 +283,18 @@ namespace PhysicsXml
         // The numbers above are for a bare breast without any support. In Skyrim the body bobs, starts and stops much harder
         // than a person, so a big one gets thrown around - which looks light, not heavy. "Swing" goes from held firmly (0) to
         // the measured one (1): firmer, much calmer and with less room, while it still hangs just as low.
-        constexpr float kHeldSpeed = 1.9f;       // times as fast
+        constexpr float kHeldSpeed = 1.6f;       // times as fast
         constexpr float kHeldSize = 1.0f / 6.0f; // size slows it down less
-        constexpr float kHeldAbove = 1.8f;       // also firm above the resting place, or it would float up while running
-        constexpr float kHeldCalm = 0.8f;
+        constexpr float kHeldAbove = 1.4f;       // also firm above the resting place, or it would float up while running
+        constexpr float kHeldCalm = 0.65f;
         constexpr float kHeldRise = 1.0f;
         constexpr float kHeldDrop = 3.0f;
 
+        constexpr float kTiltRest = 0.21f;       // radians a breast of normal size tilts down at rest
+        constexpr float kTiltMost = 0.55f;
+        constexpr float kTurnSign = -1.0f;
+        constexpr float kHeldTilt = 17.0f, kFreeTilt = 12.0f;  // radians per second
+        constexpr float kFreeTiltCalm = 0.40f;
         constexpr float kTurnArm = 11.0f;        // 3.3 units squared
         constexpr float kFrontCalm = 3.0f;       // the front bones when held firmly: times as calm
         constexpr float kFrontRoom = 0.6f;       // ... and this much of their room
@@ -298,7 +303,8 @@ namespace PhysicsXml
         constexpr float kRiseRoom = 3.0f;       // room to rise above its modeled place
 
         // how far a part of normal size visibly sinks while standing, in game units
-        float RealSink(Part a_part) { return a_part == Part::Breasts ? 1.4f : 0.8f; }
+        // A breast that can tilt sinks half as far: it gets down by turning, not by sliding
+        float RealSink(Part a_part, bool a_tilts) { return a_part == Part::Breasts ? (a_tilts ? 0.7f : 1.4f) : 0.8f; }
 
         struct SpringLoad;
         float TissueSink(const SpringLoad& a_load, Part a_part);
@@ -365,8 +371,11 @@ namespace PhysicsXml
             float sizeMass = 1.0f;       // how much heavier "Real size" made it
             float sharedBy = 1.0f;       // how many springs hold this bone together
             float heavy = 1.0f;          // your "Heaviness"
+            float sagSign = 1.0f;        // are this spring's numbers counted with the movement (1) or against it (-1)?
+            float turnSign = 1.0f;       // the same for angles
             float tissue = 0.0f;         // breasts with "Real size": how fast this size swings, compared to the measured breast (0 = off)
             float swing = 0.3f;          // your "Swing"
+            Axis3 arm{ 0, 0, 0 };        // from the bone it hangs on to the breast bone (0,0,0 = unknown: no tilting)
             bool  helper = false;        // a helper bone does the firm part below the resting place
             bool  sized = false;         // "Real size" is on
             bool  realWeight = false;    // ... and gives this part real weight
@@ -420,6 +429,44 @@ namespace PhysicsXml
             }
             if (adv.restAngle != kZero3) {
                 AddXYZ(ChildOrCreate(a_spring, "angularEquilibrium"), adv.restAngle, a_changed);
+            }
+
+            // Tilting: the whole breast turns down around the place where it is attached, like a real one. All its bones turn
+            // together, so the shape stays. The spring is as strong as the weight needs, and it rests at the angle we want.
+            if (a_load.tissue > 0.0f && a_load.arm != kZero3) {
+                int down = 0, out = 0;
+                for (int i = 1; i < 3; ++i) {
+                    if (std::abs(a_load.sag[i]) > std::abs(a_load.sag[down])) down = i;
+                    if (std::abs(a_load.arm[i]) > std::abs(a_load.arm[out])) out = i;
+                }
+                if (down != out) {
+                    const int   axis = 3 - down - out;  // it turns around the direction that is left
+                    // sag says how the numbers change when it drops; these numbers count against the movement (3BA) or with it
+                    const float drop = a_load.sag[down] * a_load.sagSign > 0.0f ? 1.0f : -1.0f;
+                    const bool  even = (axis + 1) % 3 == out;
+                    const float turn = (even ? 1.0f : -1.0f) * (a_load.arm[out] > 0.0f ? 1.0f : -1.0f) * drop * a_load.turnSign;
+                    const float reach = std::abs(a_load.arm[out]);
+                    const float inertia = a_load.massNow * (reach * reach + kTurnArm);
+                    const float speed = Lerp(kHeldTilt, kFreeTilt, a_load.swing);
+                    const float strength = inertia * speed * speed * a_t.firmness * adv.angStiffness[axis];
+                    const float rest = std::min(kTiltRest * a_load.heavy * std::cbrt(a_load.sizeMass), kTiltMost);
+                    const float pulled = a_load.pull * reach / std::max(strength, 1.0f);
+                    const float room = Lerp(0.20f, 0.30f, a_load.swing) * a_t.range / std::max(a_room, 0.1f);
+                    const float upward = Lerp(0.05f, 0.12f, a_load.swing) * a_t.range / std::max(a_room, 0.1f);
+                    FillInXYZ(a_spring, "angularStiffness");
+                    FillInXYZ(a_spring, "angularDamping");
+                    FillInXYZ(a_spring, "angularEquilibrium");
+                    auto put = [&](const char* a_tag, float a_value) {
+                        if (auto a = attrOf(a_tag, axis)) SetAttr(a, number(a_tag, axis), a_value, a_changed, a_spring.child(a_tag));
+                    };
+                    put("angularStiffness", strength);
+                    put("angularDamping", 2.0f * Lerp(kHeldCalm, kFreeTiltCalm, a_load.swing) * inertia * speed * a_t.calm * adv.angSpringDamping[axis]);
+                    put("angularEquilibrium", turn * (rest - pulled));
+                    const float far = turn * (rest + room), back = -turn * upward;
+                    put("angularLowerLimit", std::min(far, back));
+                    put("angularUpperLimit", std::max(far, back));
+                    ChildOrCreate(a_spring, "angularStiffnessLimited").text().set("false");
+                }
             }
 
             // Spring strength. The engine never uses more than cap * mass. Files often ask for much more, and then
@@ -506,7 +553,7 @@ namespace PhysicsXml
                 }
                 if (a_load.realWeight && held > 0.0f) {
                     const float side = a_load.sag[i] > 0.0f ? 1.0f : -1.0f;
-                    const float sink = RealSink(a_part) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f) * (a_load.anchored ? 1.0f : 0.35f);
+                    const float sink = RealSink(a_part, a_load.arm != kZero3) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f) * (a_load.anchored ? 1.0f : 0.35f);
                     const float drop = a_load.pull / a_load.sharedBy * along / held;
                     // firm springs wouldn't let it hang that low by themselves: then its resting place is moved down instead
                     if (along > 0.05f && (drop > sink * along || a_load.tissue > 0.0f)) {
@@ -554,7 +601,7 @@ namespace PhysicsXml
 
         float TissueSink(const SpringLoad& a_load, Part a_part)
         {
-            return RealSink(a_part) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f);
+            return RealSink(a_part, a_load.arm != kZero3) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f);
         }
 
         // The firm part below the resting place. FSMP has no spring that works in one direction only (its "non-Hookean"
@@ -1373,6 +1420,8 @@ namespace PhysicsXml
                         sag = Axis3{ 0.0f, 0.0f, -sign };
                     }
                     load.sag = sag;
+                    load.sagSign = sign;
+                    load.turnSign = kTurnSign * sign;
                     if (tune.hangAxis >= 0) {  // you chose the axis: keep only that one, on the side that points down
                         load.sag = kZero3;
                         load.sag[tune.hangAxis] = std::abs(sag[tune.hangAxis]) > 0.05f ? (sag[tune.hangAxis] > 0 ? 1.0f : -1.0f) : -sign;
@@ -1400,6 +1449,9 @@ namespace PhysicsXml
                                       frames[springIndex].movingIsA != frames[springIndex].frameInA;
                         // the engine's own strength limit would make small breasts too soft (this stays well inside what is stable)
                         ChildOrCreate(element, "linearStiffnessLimited").text().set("false");
+                    }
+                    if (load.tissue > 0.0f && load.anchored && springIndex < env.arm.size() && frames[springIndex].movingIsA != frames[springIndex].frameInA) {
+                        load.arm = env.arm[springIndex];
                     }
                     load.pull = moving >= 0 ? carried[moving] : 0.0f;
                     load.pullPlain = moving >= 0 ? carriedPlain[moving] : 0.0f;

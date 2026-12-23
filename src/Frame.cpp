@@ -41,6 +41,8 @@ namespace Frame
             std::shared_ptr<const PhysicsXml::File> file;
             double                                  built = 0.0;
             std::vector<Chain>                      chains;
+            std::string                             activeFile;
+            double                                  switched = 0.0;  // when the physics last changed
 
             // for the log
             double report = 0.0;
@@ -88,9 +90,6 @@ namespace Frame
                     head += std::format(",{}|{}", bone, column);
                 }
             }
-            std::error_code ec;
-            std::filesystem::copy_file(std::filesystem::path("Data") / g_rec.physicsFile, folder / std::format("BodyPhysicsTuner_{}.xml", g_rec.name),
-                std::filesystem::copy_options::overwrite_existing, ec);
             std::thread([csv, head = std::move(head), rows = std::move(g_rec.rows)] {
                 std::ofstream out(csv, std::ios::binary | std::ios::trunc);
                 out << head << "\n" << rows;
@@ -116,6 +115,12 @@ namespace Frame
             if (g_rec.nodes.empty()) {
                 g_rec.bones.clear();
                 g_rec.physicsFile = a_info.activeFile;
+                std::error_code ec;  // now: the file is replaced as soon as you move a slider
+                std::filesystem::copy_file(std::filesystem::path("Data") / g_rec.physicsFile, LogFolder() / std::format("BodyPhysicsTuner_{}.xml", g_rec.name),
+                    std::filesystem::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    logger::warn("Recording: could not copy {} ({})", g_rec.physicsFile, ec.message());
+                }
                 std::set<std::string> names{ "NPC", "NPC COM [COM ]", "NPC Spine2 [Spn2]", "NPC Pelvis [Pelv]", "NPC L ScaleBreast", "NPC R ScaleBreast" };
                 for (std::size_t i = 0; i < a_info.file->springs.size(); ++i) {
                     names.insert(a_info.file->springs[i].bodyA);
@@ -129,7 +134,9 @@ namespace Frame
                 }
                 g_rec.origin = a_root->world.translate;
             }
-            if (now >= g_rec.end || g_rec.nodes.empty()) {
+            // a slider was moved: stop here, so the recording and its physics file belong together
+            const bool other = g_rec.name == "motion" && a_info.activeFile != g_rec.physicsFile;
+            if (now >= g_rec.end || other || g_rec.nodes.empty()) {
                 FinishRecording();
                 return;
             }
@@ -315,7 +322,9 @@ namespace Frame
         }
 
         // how many bones had lost their physics pose in this frame
-        int KeepPose(bool a_race)
+        // a_careful: also look for single bones and restarts. Only in RaceMenu and right after a change: while you run, real
+        // movement can look the same, and "repairing" it would make the body stiff.
+        int KeepPose(bool a_race, bool a_careful)
         {
             constexpr float kNothing = 0.002f;  // the animation's own place, nothing added
             const double    now = Now();
@@ -344,13 +353,13 @@ namespace Frame
                     continue;
                 }
                 const auto toAnchor = chain.anchor->world.Invert();
-                if (known && chain.kept.size() == chain.nodes.size() && chain.blend <= 0.0f) {
+                if (a_careful && known && chain.kept.size() == chain.nodes.size() && chain.blend <= 0.0f) {
                     const int single = RepairSingle(chain, toAnchor);
                     g_watch.single += single;
                     bones += single;
                 }
                 // Physics is there. Did it start over from the un-hung shape? Then ease into it instead of jumping.
-                if (known && off < 0.5f && chain.off > 1.5f && chain.blend <= 0.0f) {
+                if (a_careful && known && off < 0.5f && chain.off > 1.5f && chain.blend <= 0.0f) {
                     ++g_watch.restarts;
                     chain.blend = 1.0f;
                     chain.from.clear();
@@ -444,7 +453,11 @@ namespace Frame
                 const float step = g_watch.last > 0.0 ? static_cast<float>(std::min(Now() - g_watch.last, 0.1)) : 0.0f;
                 int         missed = 0;
                 if (info.active) {
-                    missed = KeepPose(race);
+                    if (g_watch.activeFile != info.activeFile || info.busy) {
+                        g_watch.activeFile = info.activeFile;
+                        g_watch.switched = Now();
+                    }
+                    missed = KeepPose(race, race || Now() - g_watch.switched < 2.0);
                 } else {
                     for (auto& chain : g_watch.chains) {
                         chain.kept.clear();
@@ -472,15 +485,155 @@ namespace Frame
             }
             static inline REL::Relocation<decltype(thunk)> func;
         };
+
+        // ---------------- physics while the game is paused ----------------
+        // FSMP runs right after the game's own update: it looks at the pause counter and the frozen time, and then starts
+        // calculating or not. "Before" sits between the game and FSMP and hides the pause, "After" sits behind FSMP and puts it
+        // back. All of it on the main thread, within a fraction of a millisecond.
+        struct Hidden
+        {
+            bool          on = false;
+            std::uint32_t pauses = 0;
+            bool          frozen = false;
+            bool          timed = false;
+            float         delta = 0.0f, real = 0.0f;
+            double        last = 0.0;
+        };
+        Hidden            g_hidden;
+        std::atomic<bool> g_canRunPaused{ false };
+        std::uintptr_t    g_beforeTarget = 0;  // where the game's call went after "Before" was put in
+
+        void HidePause(RE::Main* a_main)
+        {
+            const double now = Now();
+            const float  passed = static_cast<float>(std::clamp(now - g_hidden.last, 0.001, 0.1));
+            g_hidden.last = now;
+            auto* ui = RE::UI::GetSingleton();
+            auto& data = a_main->GetRuntimeData();
+            if (g_hidden.on || !ui || data.quitGame || !Tuner::PhysicsDespitePause()) {
+                return;
+            }
+            const auto count = static_cast<std::int32_t>(ui->numPausesGame);
+            if (count <= 0 && !data.freezeTime) {
+                return;  // not paused
+            }
+            g_hidden.on = true;
+            g_hidden.pauses = count > 0 ? ui->numPausesGame : 0;
+            g_hidden.frozen = data.freezeTime;
+            ui->numPausesGame -= g_hidden.pauses;
+            data.freezeTime = false;
+            g_hidden.timed = false;
+            if (auto* timer = RE::BSTimer::GetSingleton(); timer && (timer->pauseCount != 0 || timer->realTimeDelta <= 0.0f || timer->delta <= 0.0f)) {
+                g_hidden.timed = true;  // the game's clock stands still as well: use the real one
+                g_hidden.delta = timer->delta;
+                g_hidden.real = timer->realTimeDelta;
+                timer->delta = timer->realTimeDelta = passed;
+            }
+        }
+
+        void ShowPause(RE::Main* a_main)
+        {
+            if (!g_hidden.on) {
+                return;
+            }
+            g_hidden.on = false;
+            if (auto* ui = RE::UI::GetSingleton()) {
+                ui->numPausesGame += g_hidden.pauses;  // added, not set: someone may have changed it in between
+            }
+            if (g_hidden.frozen) {
+                a_main->GetRuntimeData().freezeTime = true;
+            }
+            if (auto* timer = RE::BSTimer::GetSingleton(); timer && g_hidden.timed) {
+                timer->delta = g_hidden.delta;
+                timer->realTimeDelta = g_hidden.real;
+            }
+        }
+
+        struct Before
+        {
+            static void thunk(RE::Main* a_main)
+            {
+                func(a_main);  // the game
+                if (CanRunPaused()) {
+                    HidePause(a_main);
+                }
+            }
+            static inline REL::Relocation<decltype(thunk)> func;
+        };
+
+        struct After
+        {
+            static void thunk(RE::Main* a_main)
+            {
+                func(a_main);  // FSMP, and "Before" inside it
+                ShowPause(a_main);
+            }
+            static inline REL::Relocation<decltype(thunk)> func;
+        };
+
+        // the call FSMP uses for its own update
+        std::uintptr_t UpdateSite()
+        {
+            const auto version = REL::Module::get().version();
+            if (REL::Module::IsVR() || version > REL::Version(1, 6, 1179, 0)) {
+                return 0;
+            }
+            const REL::Relocation<std::uintptr_t> site{ RELOCATION_ID(35551, 36544), REL::VariantOffset(0x11F, 0x160, 0x11F) };
+            return *reinterpret_cast<const std::uint8_t*>(site.address()) == 0xE8 ? site.address() : 0;
+        }
+
+        std::uintptr_t CallTarget(std::uintptr_t a_site)
+        {
+            return a_site + 5 + *reinterpret_cast<const std::int32_t*>(a_site + 1);
+        }
+
+        void InstallAfter()
+        {
+            const auto site = UpdateSite();
+            if (!site || !g_beforeTarget) {
+                logger::info("RaceMenu: can't run physics in a paused game here, un-pausing it instead");
+                return;
+            }
+            if (CallTarget(site) == g_beforeTarget) {  // nobody came after us, so FSMP isn't between the two
+                logger::info("RaceMenu: FSMP isn't where it was expected, un-pausing the game instead");
+                return;
+            }
+            After::func = SKSE::GetTrampoline().write_call<5>(site, After::thunk, true);
+            g_canRunPaused = true;
+            logger::info("RaceMenu: physics can run while the game stays paused");
+        }
+    }
+
+    void InstallEarly()
+    {
+        if (const auto site = UpdateSite()) {
+            Before::func = SKSE::GetTrampoline().write_call<5>(site, Before::thunk, true);
+            g_beforeTarget = CallTarget(site);
+        }
+    }
+
+    bool CanRunPaused() { return g_canRunPaused && !Settings::Get().raceMenuUnpause; }
+
+    RE::NiTransform RestLocal(const RE::NiAVObject* a_bone)
+    {
+        for (const auto& chain : g_watch.chains) {
+            for (std::size_t i = 0; i < chain.nodes.size(); ++i) {
+                if (chain.nodes[i].get() == a_bone && chain.held[i] && Same(chain.nodes[i]->local, chain.written[i])) {
+                    return chain.rest[i];
+                }
+            }
+        }
+        return a_bone->local;
     }
 
     void Reserve()
     {
-        SKSE::AllocTrampoline(14);
+        SKSE::AllocTrampoline(3 * 14);
     }
 
     void Install()
     {
+        InstallAfter();
         // the same call FSMP uses for "put the result on the characters"
         const auto version = REL::Module::get().version();
         if (REL::Module::IsVR() || version > REL::Version(1, 6, 1179, 0)) {

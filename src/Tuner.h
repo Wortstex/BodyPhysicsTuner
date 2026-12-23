@@ -88,6 +88,7 @@ namespace Tuner
     };
     FrameInfo GetFrameInfo();
     bool      InRaceMenu();
+    bool      PhysicsDespitePause();  // RaceMenu is open and you want physics there
     void     Apply(const Tuning& a_tuning, Channel a_channel = kBody);  // show these values on your character now
     void     ShowOriginal();                // switch back to the files' own physics
     void     ApplyBoth(const Tuning& a_body, const Tuning& a_soft);
