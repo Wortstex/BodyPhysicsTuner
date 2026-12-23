@@ -166,6 +166,8 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
                 saved.size.effect = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
             } else if (key == "heaviness") {
                 saved.size.heavy = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            } else if (key == "swing") {
+                saved.size.swing = std::clamp(ToFloat(value, 0.15f), 0.0f, 1.0f);
             } else if (key == "keepgamerunning") {
                 keepGameRunning = ToBool(value);
             } else if (key == "showonbody") {
@@ -293,6 +295,7 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << "RealSize = " << (saved.size.enabled ? 1 : 0) << "\n";
     file << std::format("RealSizeEffect = {:.3f}\n", saved.size.effect);
     file << std::format("Heaviness = {:.3f}\n", saved.size.heavy);
+    file << std::format("Swing = {:.3f}\n", saved.size.swing);
     file << "KeepGameRunning = " << (keepGameRunning ? 1 : 0) << "\n";
     file << "ShowOnBody = " << (showOnBody ? 1 : 0) << "\n";
     file << "HighlightStyle = " << highlightStyle << "\n";

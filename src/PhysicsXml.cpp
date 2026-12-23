@@ -280,6 +280,15 @@ namespace PhysicsXml
         constexpr float kTissueStop = 0.2f;        // ... and without a helper bone: a springy stop just below it
         constexpr float kTissueStopBounce = 0.6f;
 
+        // The numbers above are for a bare breast without any support. In Skyrim the body bobs, starts and stops much harder
+        // than a person, so a big one gets thrown around - which looks light, not heavy. "Swing" goes from held firmly (0) to
+        // the measured one (1): firmer, much calmer and with less room, while it still hangs just as low.
+        constexpr float kHeldSpeed = 1.9f;       // times as fast
+        constexpr float kHeldSize = 1.0f / 6.0f; // size slows it down less
+        constexpr float kHeldCalm = 0.8f;
+        constexpr float kHeldRise = 1.0f;
+        constexpr float kHeldDrop = 3.0f;
+
         constexpr float kSwingRoom = 5.0f;      // room to swing further down than it rests, game units at normal size
         constexpr float kRiseRoom = 3.0f;       // room to rise above its modeled place
 
@@ -352,6 +361,7 @@ namespace PhysicsXml
             float sharedBy = 1.0f;       // how many springs hold this bone together
             float heavy = 1.0f;          // your "Heaviness"
             float tissue = 0.0f;         // breasts with "Real size": how fast this size swings, compared to the measured breast (0 = off)
+            float swing = 0.3f;          // your "Swing"
             bool  helper = false;        // a helper bone does the firm part below the resting place
             bool  sized = false;         // "Real size" is on
             bool  realWeight = false;    // ... and gives this part real weight
@@ -417,7 +427,7 @@ namespace PhysicsXml
             // Springs grow with it, only a bit less than the mass, so big parts swing slower but don't float.
             // "Heaviness" decides how much slower: heavy things take their time.
             const float sizeSpring = !a_load.sized    ? 1.0f :
-                                     a_load.realWeight ? std::pow(a_load.sizeMass, std::clamp(1.0f - 0.45f * a_load.heavy, 0.35f, 1.0f)) * (1.0f - 0.15f * a_load.heavy) :
+                                     a_load.realWeight ? std::pow(a_load.sizeMass, std::clamp(1.0f - 0.45f * a_load.heavy, 0.35f, 1.0f)) * (1.0f - 0.15f * a_load.heavy) * Lerp(1.8f, 1.0f, a_load.swing) :
                                                          std::pow(a_load.sizeMass, 5.0f / 6.0f);
             const bool  weightChanged = std::abs(a_load.massNow - a_load.massBefore) > 1e-6f * a_load.massBefore;
             for (int i = 0; i < 3; ++i) {
@@ -464,14 +474,14 @@ namespace PhysicsXml
                     // same tissue, more of it: swings slower with the cube root of the weight
                     float speed = kTissueAbove * a_load.tissue * (along > 0.5f ? 1.0f : kTissueSide);
                     if (!a_load.anchored) {
-                        speed = std::min(kTissueBelow * 0.64f * a_load.tissue, std::sqrt(a_cap) * 0.98f);  // front part follows closely
+                        speed = std::min(kTissueBelow * 0.64f * a_load.tissue, Lerp(28.0f, 14.7f, a_load.swing));  // front part follows closely
                     }
                     speed = std::min(speed, std::sqrt(a_cap) * 2.0f);
                     next = a_load.massNow * speed * speed * factor / (a_load.anchored ? 1.0f : a_load.sharedBy);
                 }
                 SetAttr(attr, old, std::clamp(next, 0.0f, big), a_changed, a_spring.child("linearStiffness"));
 
-                const float held = std::min(next, limited && a_load.massNow > 0.0f && !(a_load.tissue > 0.0f && a_load.anchored) ? a_cap * a_load.massNow : big);
+                const float held = std::min(next, limited && a_load.massNow > 0.0f && a_load.tissue <= 0.0f ? a_cap * a_load.massNow : big);
                 // damping has to grow with the weight too, or heavy parts swing forever
                 if (weightChanged || a_load.sized) {
                     if (auto damping = attrOf("linearDamping", i)) {
@@ -479,10 +489,10 @@ namespace PhysicsXml
                         const float before = std::min(old, usable) * a_load.massBefore;
                         float       goal = before > 0.0f ? was * std::sqrt(held * a_load.massNow / before) : was;
                         if (a_load.sized) {
-                            goal = std::max(goal, 2.0f * kRealDamping * std::sqrt(held * a_load.massNow) * std::max(a_t.calm, 0.1f));
+                            goal = std::max(goal, 2.0f * (a_load.realWeight ? Lerp(kHeldCalm, kRealDamping, a_load.swing) : kRealDamping) * std::sqrt(held * a_load.massNow) * std::max(a_t.calm, 0.1f));
                         }
                         if (a_load.tissue > 0.0f) {
-                            goal = 2.0f * (a_load.anchored ? kTissueCalmAbove : 0.35f) * std::sqrt(held * a_load.massNow) * std::max(a_t.calm * adv.springDamping[i], 0.1f);
+                            goal = 2.0f * Lerp(kHeldCalm, a_load.anchored ? kTissueCalmAbove : 0.35f, a_load.swing) * std::sqrt(held * a_load.massNow) * std::max(a_t.calm * adv.springDamping[i], 0.1f);
                             SetAttr(damping, was, goal, a_changed, a_spring.child("linearDamping"));
                         } else if (goal > was) {
                             SetAttr(damping, was, goal, a_changed, a_spring.child("linearDamping"));
@@ -493,7 +503,8 @@ namespace PhysicsXml
                     const float side = a_load.sag[i] > 0.0f ? 1.0f : -1.0f;
                     const float sink = RealSink(a_part) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f) * (a_load.anchored ? 1.0f : 0.35f);
                     const float drop = a_load.pull / a_load.sharedBy * along / held;
-                    if (along > 0.05f && drop > sink * along) {
+                    // firm springs wouldn't let it hang that low by themselves: then its resting place is moved down instead
+                    if (along > 0.05f && (drop > sink * along || a_load.tissue > 0.0f)) {
                         Axis3 lift{ 0, 0, 0 };
                         lift[i] = -side * (drop - sink * along);
                         AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), lift, a_changed);
@@ -519,12 +530,12 @@ namespace PhysicsXml
                             up = std::min(roomUp, std::max(kRiseRoom * size, 0.5f));
                             if (a_load.tissue > 0.0f && a_load.anchored) {
                                 // (Range already includes the part's size)
-                                up = kTissueRise * a_t.range * (side > 0.0f ? adv.lowerLimit[i] : adv.upperLimit[i]);
-                                down = sink + (a_load.helper ? kTissueDrop : kTissueStop) * a_t.range * (side > 0.0f ? adv.upperLimit[i] : adv.lowerLimit[i]);
+                                up = Lerp(kHeldRise, kTissueRise, a_load.swing) * a_t.range * (side > 0.0f ? adv.lowerLimit[i] : adv.upperLimit[i]);
+                                down = sink + (a_load.helper ? Lerp(kHeldDrop, kTissueDrop, a_load.swing) : kTissueStop) * a_t.range * (side > 0.0f ? adv.upperLimit[i] : adv.lowerLimit[i]);
                                 if (!a_load.helper) {
                                     FillInXYZ(a_spring, "linearBounce");
                                     if (auto b = attrOf("linearBounce", i)) {
-                                        SetAttr(b, number("linearBounce", i), kTissueStopBounce, a_changed, a_spring.child("linearBounce"));
+                                        SetAttr(b, number("linearBounce", i), kTissueStopBounce * a_load.swing, a_changed, a_spring.child("linearBounce"));
                                     }
                                 }
                             }
@@ -602,7 +613,7 @@ namespace PhysicsXml
             {
                 auto c = make(a_bone.c_str(), still, false);
                 auto lo = axisOnly(-60.0f, 0.0f), hi = axisOnly(60.0f, 0.0f), k = axisOnly(hold, 0.0f);
-                auto d = axisOnly(2.0f * kTissueCalmBelow * a_load.massNow * below, 0.0f), rest = axisOnly(side * sink, 0.0f);
+                auto d = axisOnly(2.0f * Lerp(kHeldCalm, kTissueCalmBelow, a_load.swing) * a_load.massNow * below, 0.0f), rest = axisOnly(side * sink, 0.0f);
                 xyz(c, "linearLowerLimit", lo.x, lo.y, lo.z);
                 xyz(c, "linearUpperLimit", hi.x, hi.y, hi.z);
                 xyz(c, "angularLowerLimit", 0, 0, 0);
@@ -1332,15 +1343,15 @@ namespace PhysicsXml
                     load.sized = a_tuning.size.enabled && a_tuning.size.effect > 0.05f && moving >= 0;
                     load.sizeMass = a_mass ? (*a_mass)[static_cast<int>(spring.part)] : 1.0f;
                     load.heavy = a_tuning.size.heavy;
+                    load.swing = std::clamp(a_tuning.size.swing, 0.0f, 1.0f);
                     load.realWeight = load.sized && HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(spring.part)], spring.part);
                     if (load.realWeight && spring.part == Part::Breasts && simpleBreasts) {
-                        load.tissue = std::max(0.5f, 1.25f - 0.25f * load.heavy) * std::cbrt(kTissueMass / std::max(load.sizeMass, 0.05f));
+                        load.tissue = std::max(0.5f, 1.25f - 0.25f * load.heavy) * Lerp(kHeldSpeed, 1.0f, load.swing) *
+                                      std::cbrt(kTissueMass) * std::pow(std::max(load.sizeMass, 0.05f), -Lerp(kHeldSize, 1.0f / 3.0f, load.swing));
                         load.helper = load.anchored && springIndex < env.helper.size() && !env.helper[springIndex].empty() && tune.hangAxis < 0 &&
                                       frames[springIndex].movingIsA != frames[springIndex].frameInA;
                         // the engine's own strength limit would make small breasts too soft (this stays well inside what is stable)
-                        if (load.anchored) {
-                            ChildOrCreate(element, "linearStiffnessLimited").text().set("false");
-                        }
+                        ChildOrCreate(element, "linearStiffnessLimited").text().set("false");
                     }
                     load.pull = moving >= 0 ? carried[moving] : 0.0f;
                     load.pullPlain = moving >= 0 ? carriedPlain[moving] : 0.0f;

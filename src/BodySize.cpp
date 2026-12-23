@@ -420,22 +420,38 @@ namespace BodySize
                     }
                 }
             }
-            // which side is out: a bulge seen from its middle encloses a positive volume
-            Vec middle;
-            for (const auto& p : g_cache.points) {
-                const auto at = RawPosition(a_view, p.vertex);
-                middle = middle + Vec{ at.x, at.y, at.z } * (1.0 / static_cast<double>(g_cache.points.size()));
+            // Which side is out? The whole mesh is a (nearly) closed body, so its enclosed volume is positive if the triangles
+            // go around the usual way. (Asking a single part doesn't work: butt and legs aren't one bulge.)
+            Vec                middle;
+            const std::uint32_t step = std::max<std::uint32_t>(1, a_view.vertexCount / 500);
+            int                counted = 0;
+            for (std::uint32_t v = 0; v < a_view.vertexCount; v += step, ++counted) {
+                const auto at = RawPosition(a_view, v);
+                middle = middle + Vec{ at.x, at.y, at.z };
             }
+            middle = middle * (1.0 / std::max(counted, 1));
             double volume = 0.0;
-            for (const auto& t : g_cache.triangles) {
-                Vec corner[3];
-                for (int i = 0; i < 3; ++i) {
-                    const auto at = RawPosition(a_view, g_cache.points[t[i]].vertex);
-                    corner[i] = Vec{ at.x, at.y, at.z } - middle;
+            for (std::uint32_t i = 0; i < a_view.partitions->numPartitions; ++i) {
+                const auto& partition = a_view.partitions->partitions[i];
+                for (std::uint32_t t = 0; partition.triList && t < partition.triangles; ++t) {
+                    Vec  corner[3];
+                    bool fine = true;
+                    for (int c = 0; c < 3; ++c) {
+                        const std::uint32_t v = partition.triList[t * 3 + c];
+                        fine = fine && v < a_view.vertexCount;
+                        if (fine) {
+                            const auto at = RawPosition(a_view, v);
+                            corner[c] = Vec{ at.x, at.y, at.z } - middle;
+                        }
+                    }
+                    if (fine) {
+                        volume += Det(corner[0], corner[1], corner[2]);
+                    }
                 }
-                volume += Det(corner[0], corner[1], corner[2]);
             }
             g_cache.inverted = volume < 0.0;
+            logger::info("Show on my body: {} on mesh {}: {} points, {} triangles{}", PartName(static_cast<Part>(a_part)), a_view.geometry->name.c_str(),
+                g_cache.points.size(), g_cache.triangles.size(), g_cache.inverted ? ", turned around" : "");
         }
     }
 

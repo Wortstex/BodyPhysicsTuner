@@ -1,3 +1,4 @@
+#include "Frame.h"
 #include "Npcs.h"
 #include "Settings.h"
 #include "Tuner.h"
@@ -34,6 +35,7 @@ namespace
             UI::LoadFromSettings();
             Tuner::Init();
             Npcs::Init();
+            Frame::Install();
             break;
         case SKSE::MessagingInterface::kPostLoadGame:
         case SKSE::MessagingInterface::kNewGame:
@@ -50,6 +52,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
     SKSE::Init(a_skse);
     SetupLog();
+    Frame::Reserve();
     logger::info("Body Physics Tuner loaded");
     SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
     return true;

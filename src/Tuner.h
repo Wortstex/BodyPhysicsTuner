@@ -77,6 +77,16 @@ namespace Tuner
 
     // Safe to call from the menu (any thread)
     Snapshot GetSnapshot();
+
+    // for Frame, every frame
+    struct FrameInfo
+    {
+        std::shared_ptr<const PhysicsXml::File> file;
+        bool                                    active = false;  // your tuning is on the character
+        std::string                             activeFile;
+    };
+    FrameInfo GetFrameInfo();
+    bool      InRaceMenu();
     void     Apply(const Tuning& a_tuning, Channel a_channel = kBody);  // show these values on your character now
     void     ShowOriginal();                // switch back to the files' own physics
     void     ApplyBoth(const Tuning& a_body, const Tuning& a_soft);

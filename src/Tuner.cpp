@@ -1,3 +1,4 @@
+#include "Frame.h"
 #include "Tuner.h"
 
 #include "DynamicHDT.h"
@@ -710,10 +711,7 @@ namespace Tuner
             int               rebuilds = 0;
             double            report = 0.0;
             const void*       body = nullptr;
-            // what the physics really does
-            std::string       bone;                  // a moving body bone to watch
-            int               moved = 0, resting = 0, flips = 0, turns = 0, roots = 0;
-            bool              wasMoved = false;
+            int               turns = 0, roots = 0;
             float             maxTurn = 0.0f;
             const void*       top = nullptr;
             RE::NiMatrix3     facing;
@@ -790,30 +788,12 @@ namespace Tuner
             return std::format(", camera state {}, weapon {}", static_cast<int>(camera->currentState->id), camera->GetRuntimeData2().isWeapSheathed ? "away" : "drawn");
         }
 
-        // Is the physics really moving the body right now? FSMP writes a bone's place in the world, the game puts it back
-        // where the animation wants it. Flicker shows as switching between the two.
+        // Fast turns and rebuilt skeletons make FSMP restart its physics. (Frame.cpp watches the bones themselves.)
         void WatchBones(RE::PlayerCharacter* a_player)
         {
             auto* root = a_player->Get3D(false);
             if (!root) {
                 return;
-            }
-            if (g_race.bone.empty()) {
-                std::scoped_lock lock(S().mutex);
-                if (const auto& file = S().slots[kBody].file) {
-                    for (std::size_t i = 0; i < file->springs.size() && g_race.bone.empty(); ++i) {
-                        if (PhysicsXml::HoldsBreast(*file, i)) {
-                            g_race.bone = PhysicsXml::FrameOf(*file, i).movingIsA ? file->springs[i].bodyA : file->springs[i].bodyB;
-                        }
-                    }
-                }
-            }
-            if (auto* node = g_race.bone.empty() ? nullptr : root->GetObjectByName(g_race.bone); node && node->parent) {
-                const auto animated = node->parent->world * node->local;
-                const bool moved = animated.translate.GetDistance(node->world.translate) > 0.02f;
-                ++(moved ? g_race.moved : g_race.resting);
-                g_race.flips += g_race.known && moved != g_race.wasMoved ? 1 : 0;
-                g_race.wasMoved = moved;
             }
             const RE::NiAVObject* top = root;
             while (top->parent) {
@@ -853,11 +833,11 @@ namespace Tuner
                 g_race.logged = g_race.pauses = g_race.noTime = g_race.frames = g_race.rebuilds = 0;
                 g_race.report = NowSeconds();
                 g_race.body = nullptr;
-                g_race.bone.clear();
                 g_race.known = false;
-                g_race.moved = g_race.resting = g_race.flips = g_race.turns = g_race.roots = 0;
+                g_race.turns = g_race.roots = 0;
                 g_race.maxTurn = 0.0f;
                 logger::info("RaceMenu: live physics on");
+                Frame::StartRecording(4.0f, 10.0f, "racemenu");
                 std::scoped_lock lock(S().mutex);
                 S().raceMenuLive = true;
             }
@@ -918,13 +898,11 @@ namespace Tuner
                 }
                 g_race.report = now;
                 g_race.frames = g_race.pauses = g_race.noTime = g_race.rebuilds = 0;
-                logger::info("          {}: moved by physics in {} frames, at rest in {}, switched {}x | big turns {} (fastest {:.0f} degrees per frame), 3D root changed {}x{}",
-                    g_race.bone.empty() ? "no bone" : g_race.bone, g_race.moved, g_race.resting, g_race.flips, g_race.turns, g_race.maxTurn, g_race.roots,
-                    CameraNote());
+                logger::info("          big turns {} (fastest {:.0f} degrees per frame), 3D root changed {}x{}", g_race.turns, g_race.maxTurn, g_race.roots, CameraNote());
                 if (g_race.turns > 0) {
                     logger::info("          Those turns are faster than FSMP's 'Limit Rotations' allows. If physics flickers, switch that off in FSMP's own menu.");
                 }
-                g_race.moved = g_race.resting = g_race.flips = g_race.turns = g_race.roots = 0;
+                g_race.turns = g_race.roots = 0;
                 g_race.maxTurn = 0.0f;
             }
         }
@@ -1249,6 +1227,18 @@ namespace Tuner
                 }
             }
         }
+    }
+
+    FrameInfo GetFrameInfo()
+    {
+        std::scoped_lock lock(S().mutex);
+        const auto& slot = S().slots[kBody];
+        return { slot.file, slot.tuningActive && slot.file, slot.activeFile };
+    }
+
+    bool InRaceMenu()
+    {
+        return g_raceOpen;
     }
 
     Snapshot GetSnapshot()

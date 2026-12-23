@@ -1,5 +1,6 @@
 #include "UI.h"
 
+#include "Frame.h"
 #include "Npcs.h"
 #include "Overlay.h"
 #include "Settings.h"
@@ -33,7 +34,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.8.0";
+        constexpr const char* kVersion = "2.9.0";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -238,11 +239,17 @@ namespace UI
             "EXAMPLE: 0.5 = twice the volume gives about 1.4x the weight." };
         constexpr Help kHeavyHelp{ "Heaviness",
             "WHAT IT IS\n"
-            "How heavy the breasts and butt FEEL. It changes how low they hang and how slowly they swing. The weight itself comes from the size.\n\n"
-            "HIGHER: hangs lower, slower and lazier swing.\n"
-            "LOWER: stays in place, quicker and lighter swing.\n\n"
-            "EXAMPLE: floats like slow motion? Try 0.6. Still too light? Try 1.4.\n\n"
+            "How low the breasts and butt hang, and a little how slowly they react. How much they move is the Swing slider.\n\n"
+            "HIGHER: hangs lower.\n"
+            "LOWER: stays closer to the shape you made in BodySlide.\n\n"
             "The bigger the part, the more this does. It does nothing on a part that uses Real gravity or Let it hang." };
+        constexpr Help kSwingHelp{ "Swing",
+            "WHAT IT IS\n"
+            "How much breasts and butt move when you walk, run, turn and land. It doesn't change how low they hang.\n\n"
+            "0 = held firmly, like in a good bra: follows the body, no extra swinging.\n"
+            "1 = a bare breast without any support, as measured. In Skyrim that looks wild on big ones, because the character bobs, starts and "
+            "stops much harder than a real person.\n\n"
+            "EXAMPLE: flies all over the place? Lower it. Looks stiff? Raise it a little." };
         constexpr Help kNormalHelp{ "Normal size",
             "WHAT IT IS\n"
             "The volume that counts as x1. Bigger than that gets heavier, smaller gets lighter. NPCs are compared to the same numbers.\n"
@@ -1527,6 +1534,7 @@ namespace UI
         // ---------------- real size tab ----------------
         void SizeTab(const Tuner::Snapshot& a_snap)
         {
+            g_overlayPart = static_cast<int>(Part::Breasts);  // the part this tab changes most
             TextWrapped("%s", "Bigger body parts get heavier, smaller ones lighter, measured in millilitres on your real body in game.");
             Spacing();
 
@@ -1548,6 +1556,12 @@ namespace UI
                 g_changed = true;
             }
             HelpMarker(kHeavyHelp.label, kHeavyHelp.text);
+            Label(kSwingHelp.label, 8.0f);
+            SliderFloat("##sizeSwing", &g_working.size.swing, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (IsItemDeactivatedAfterEdit()) {
+                g_changed = true;
+            }
+            HelpMarker(kSwingHelp.label, kSwingHelp.text);
             EndDisabled();
             if (g_working.size.enabled && a_snap.hasMeasured) {
                 if (a_snap.support.empty()) {
@@ -1910,6 +1924,24 @@ namespace UI
                 }
             }
 
+            SeparatorText("Record movement");
+            if (Frame::Ready()) {
+                if (Button("Record my movement (20 s)")) {
+                    Frame::StartRecording(4.0f, 20.0f, "motion");
+                }
+                HelpMarker("Record my movement",
+                    "WHAT IT IS\nSaves how your character and the physics bones really move, frame by frame. With that file the physics can be "
+                    "replayed and checked outside the game.\n\n"
+                    "HOW\nPress it, close the menu (you have 4 seconds), then walk, run, stop, jump and bend over for 20 seconds.\n\n"
+                    "The files go to Documents\\My Games\\Skyrim Special Edition\\SKSE: BodyPhysicsTuner_motion.csv and .xml. "
+                    "In RaceMenu with live physics a short recording is made by itself (BodyPhysicsTuner_racemenu.csv).");
+                if (const auto status = Frame::RecordingStatus(); !status.empty()) {
+                    TextDisabled("%s", status.c_str());
+                }
+            } else {
+                TextDisabled("%s", "Not available on this game version.");
+            }
+
             SeparatorText("RaceMenu");
             int raceMode = settings.raceMenuKeep ? 1 : 0;
             bool raceChanged = RadioButton("Pause my tuning in RaceMenu (safest)", &raceMode, 0);
@@ -2252,6 +2284,13 @@ namespace UI
         g_working = Settings::Get().saved;
         g_soft = Settings::Get().softbody;
         g_cbpc = Settings::Get().cbpc;
+    }
+
+    void AddDrawCallback(void(__stdcall* a_draw)())
+    {
+        if (SKSEMenuFramework::IsInstalled() && BPT_MenuFrameworkModule()) {
+            SKSEMenuFramework::AddHudElement(a_draw);
+        }
     }
 
     void Register()

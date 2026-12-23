@@ -40,6 +40,9 @@ namespace Overlay
     // Call every frame the menu is shown. An empty request means "show nothing".
     void Want(const Request& a_request);
 
+    // From Frame, right after physics: reads the skin if the menu asked for it
+    void OnFrame();
+
     std::vector<Marker>   Markers();
     std::vector<Point>    Points();
     std::vector<Triangle> Triangles();

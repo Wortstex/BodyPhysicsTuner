@@ -1,6 +1,7 @@
 #include "Overlay.h"
 
 #include "BodySize.h"
+#include "Frame.h"
 
 namespace Overlay
 {
@@ -140,7 +141,20 @@ namespace Overlay
                     }
                 }
 
-                if (request.paint && facing.size() <= kMaxPainted) {
+                if (facing.empty()) {
+                    // you are looking at the other side of it: show where it is anyway, but faint
+                    for (std::uint32_t t = 0; t < highlight.triangles.size(); ++t) {
+                        const auto& [a, b, c] = highlight.triangles[t];
+                        if (visible[a] && visible[b] && visible[c]) {
+                            front[a] = front[b] = front[c] = 1;
+                        }
+                    }
+                    for (auto& point : screen) {
+                        point.weight *= 0.25f;
+                    }
+                }
+
+                if (request.paint && !facing.empty() && facing.size() <= kMaxPainted) {
                     triangles.reserve(facing.size());
                     for (const auto t : facing) {
                         const auto& [a, b, c] = highlight.triangles[t];
@@ -231,13 +245,25 @@ namespace Overlay
                 schedule = true;
             }
         }
-        if (schedule) {
+        if (schedule && !Frame::Ready()) {
             if (auto* tasks = SKSE::GetTaskInterface()) {
                 tasks->AddTask(Sample);
             } else {
                 std::scoped_lock lock(S().mutex);
                 S().busy = false;
             }
+        }
+    }
+
+    void OnFrame()
+    {
+        bool wanted = false;
+        {
+            std::scoped_lock lock(S().mutex);
+            wanted = S().busy;
+        }
+        if (wanted) {
+            Sample();
         }
     }
 

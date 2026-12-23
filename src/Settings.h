@@ -112,6 +112,8 @@ struct SizeTune
     float effect = 1.0f;  // 1 = physically real (twice the volume = twice the mass)
     float heavy = 1.0f;   // how heavy big parts feel: how far they hang and how slowly they swing
 
+    float swing = 0.15f;   // how much breasts and butt move: 0 = held firmly, 1 = like a bare breast without any support
+
     bool operator==(const SizeTune&) const = default;
 };
 
