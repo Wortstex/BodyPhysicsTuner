@@ -90,6 +90,8 @@ namespace PhysicsXml
         std::vector<std::string> helper;
         // For each spring that holds a breast: where the breast bone sits, seen from the bone it hangs on (0,0,0 = unknown)
         std::vector<Axis3> arm;
+        // First of 32 numbers to recognize our bones inside FSMP (see Forces.h). 0 = no plugin forces.
+        std::uint32_t firstTag = 0;
     };
 
     // How a spring's numbers are laid out
@@ -118,9 +120,45 @@ namespace PhysicsXml
         bool  known = false;
     };
 
+    // The numbers of a spring. Where it rests can change without restarting the physics; how strong it is can't: tested in the
+    // simulator, that ends up in a different place than a freshly loaded file.
+    struct LiveValues
+    {
+        Axis3 stiffness{ 0, 0, 0 }, damping{ 0, 0, 0 }, rest{ 0, 0, 0 };              // moving
+        Axis3 turnStiffness{ 0, 0, 0 }, turnDamping{ 0, 0, 0 }, turnRest{ 0, 0, 0 };  // turning
+        float brake = 0.0f;
+        float ribs = 0.0f;
+        std::array<float, 3> touchRest{};  // how deep the underside sits in the ribcage when it just hangs
+
+        bool operator==(const LiveValues&) const = default;
+    };
+
+    // One spring as the plugin forces need it. Axes: those of the skeleton bone it hangs on.
+    struct LiveSpring
+    {
+        std::uint32_t tag = 0;    // the moving bone
+        bool          floor = false;  // the helper bone below a breast
+        int           index = 0;  // several springs can hold one bone
+        std::string   bodyA, bodyB;
+        LiveValues    file, now;
+        Axis3         pivot{ 0, 0, 0 };  // where it is attached, seen from the moving bone
+        // the ribcage (breasts only)
+        int                  outAxis = 1, downAxis = 2;
+        float                outSign = 1.0f;
+        float                chest = 0.0f;  // its radius, 0 = none
+        std::array<Axis3, 3> touch{};       // points on the breast's underside, seen from the attachment
+    };
+
+    // The number is hidden in the last digits of the bone's two damping values, where FSMP keeps it and nobody else looks
+    inline constexpr std::uint32_t kLastTag = 60000;
+    inline float                   TagLinear(std::uint32_t a_tag) { return 0.30f + static_cast<float>(a_tag) / 1048576.0f; }
+    inline float                   TagAngular(std::uint32_t a_tag) { return 0.20f + static_cast<float>(a_tag) / 1048576.0f; }
+    std::uint32_t                  TagOf(float a_linearDamping, float a_angularDamping);
+
     struct Result
     {
         std::string xml;
+        std::vector<LiveSpring> live;    // empty = no plugin forces
         int         changedValues = 0;  // how many numbers differ from the original file
         std::vector<std::string> changes;  // readable list (first 400), e.g. "L Breast01  mass  2 -> 6"
         std::array<Drop, kPartCount> drop{};     // estimated resting drop with these values
@@ -131,6 +169,9 @@ namespace PhysicsXml
     // a_mass / a_room: extra multipliers per body part (from "Real size"), 1 = none
     Result Generate(const File& a_file, const Tuning& a_tuning,
         const std::array<float, kPartCount>* a_mass = nullptr, const std::array<float, kPartCount>* a_room = nullptr, const Env* a_env = nullptr);
+
+    // a_wanted can be reached from a_inUse with plugin forces alone, without giving FSMP a new file
+    bool                  OnlyLiveChanges(const Result& a_inUse, const Result& a_wanted);
 
     SpringFrame           FrameOf(const File& a_file, std::size_t a_spring);
     // This spring ties a moving breast bone to the skeleton

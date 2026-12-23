@@ -12,6 +12,7 @@ namespace Frame
 
         std::atomic<bool> g_ready{ false };
         std::atomic<int>  g_restoredShown{ 0 };
+        std::atomic<bool> g_pausedFails{ false };  // physics didn't move in a paused RaceMenu on this setup
 
         double Now() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
 
@@ -33,6 +34,8 @@ namespace Frame
             std::vector<RE::NiTransform>               written;  // what we stored
             std::vector<char>                          held;     // stored right now
             int                                        lostInARow = 0;
+            bool                                       breast = false;
+            std::size_t                                tip = 0;     // the moving bone furthest away
         };
 
         struct Watch
@@ -259,6 +262,13 @@ namespace Frame
                 }
                 chain.written = chain.rest;
                 chain.held.assign(chain.nodes.size(), 0);
+                for (std::size_t i = 0; i < chain.nodes.size(); ++i) {
+                    const auto bone = std::ranges::find_if(a_file->bones, [&](const PhysicsXml::Bone& b) { return b.dynamic && chain.nodes[i]->name == b.name.c_str(); });
+                    if (bone != a_file->bones.end() && bone->part == Part::Breasts) {
+                        chain.breast = true;
+                        chain.tip = i;  // parents come first, so the last one is the tip
+                    }
+                }
                 // same chain as before: keep what we know
                 for (auto& old : g_watch.chains) {
                     if (old.top.get() == node && old.nodes.size() == chain.nodes.size()) {
@@ -390,6 +400,64 @@ namespace Frame
             return bones;
         }
 
+        // ---------------- squash and stretch ----------------
+        // Flesh keeps its volume: pulled long it gets thinner, pressed together it gets rounder. The physics only moves bones, so
+        // this is added to the picture: the skin around the breast's axis is drawn closer to it or further away. FSMP never sees
+        // it, it's taken out again before the next calculation.
+        std::uintptr_t g_beforeTarget = 0;  // where the game's call went after "Before" (below) was put in
+
+        using Stretched = std::vector<std::pair<RE::NiPointer<RE::NiAVObject>, RE::NiMatrix3>>;
+        Stretched& g_stretched = *new Stretched;
+
+        void Unstretch()
+        {
+            for (auto& [node, rotate] : g_stretched) {
+                node->world.rotate = rotate;
+            }
+            g_stretched.clear();
+        }
+
+        void Stretch(float a_amount)
+        {
+            g_stretched.clear();  // the bones were placed anew since then
+            if (a_amount <= 0.01f || g_beforeTarget == 0) {  // only if it can be taken out again
+                return;
+            }
+            for (auto& chain : g_watch.chains) {
+                if (!chain.breast || chain.tip == 0 || chain.tip >= chain.nodes.size()) {
+                    continue;
+                }
+                auto rest = chain.rest[chain.tip];
+                for (int up = chain.above[chain.tip]; up > 0; up = chain.above[up]) {
+                    rest = chain.rest[up] * rest;
+                }
+                // from the first breast bone to the tip: there the skin is all breast
+                const float before = rest.translate.Length() * chain.nodes.front()->world.scale;
+                const auto  along = chain.nodes[chain.tip]->world.translate - chain.nodes.front()->world.translate;
+                const float now = along.Length();
+                if (!(before > 1.0f) || !(now > 0.5f)) {
+                    continue;
+                }
+                const float length = std::clamp(now / before, 0.7f, 1.5f);
+                const float width = std::clamp(std::pow(length, -0.5f * a_amount), 0.75f, 1.3f);
+                const float d[3] = { along.x / now, along.y / now, along.z / now };
+                for (std::size_t i = 0; i < chain.nodes.size(); ++i) {
+                    if (!chain.moves[i]) {
+                        continue;
+                    }
+                    auto&      rotate = chain.nodes[i]->world.rotate;
+                    const auto old = rotate;
+                    g_stretched.emplace_back(chain.nodes[i], old);
+                    for (int c = 0; c < 3; ++c) {
+                        const float share = d[0] * old.entry[0][c] + d[1] * old.entry[1][c] + d[2] * old.entry[2][c];
+                        for (int r = 0; r < 3; ++r) {
+                            rotate.entry[r][c] = width * old.entry[r][c] + (1.0f - width) * d[r] * share;
+                        }
+                    }
+                }
+            }
+        }
+
         void Report(bool a_race)
         {
             const double now = Now();
@@ -429,6 +497,46 @@ namespace Frame
             }
         }
 
+        // Does FSMP really calculate while RaceMenu is paused? If not a single bone moves for 4 seconds after your tuning was put
+        // on, it doesn't, and the game has to be un-paused after all.
+        void CheckAlive()
+        {
+            static std::vector<RE::NiPoint3> before;
+            static int          moved = 0;
+            static bool         checking = false, done = false;
+            static double       since = 0.0;
+            if (g_watch.chains.empty()) {
+                return;
+            }
+            if (since != g_watch.switched) {
+                since = g_watch.switched;
+                checking = true;
+                done = false;
+                moved = 0;
+            }
+            std::vector<RE::NiPoint3> places;
+            for (const auto& chain : g_watch.chains) {
+                places.push_back((chain.anchor->world.Invert() * chain.top->world).translate);
+            }
+            const double age = Now() - since;
+            if (checking && !done && age > 1.0) {
+                bool any = false;
+                for (std::size_t i = 0; i < places.size() && before.size() == places.size(); ++i) {
+                    any = any || places[i].GetDistance(before[i]) > 0.0001f;
+                }
+                moved += any ? 1 : 0;
+                if (age > 5.0) {
+                    done = true;
+                    logger::info("RaceMenu: physics moved in {} frames while the game was paused", moved);
+                    if (moved < 3) {
+                        g_pausedFails = true;
+                        logger::info("RaceMenu: that means it stands still, un-pausing the game instead (until you restart)");
+                    }
+                }
+            }
+            before = std::move(places);
+        }
+
         void AfterPhysics()
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
@@ -457,6 +565,9 @@ namespace Frame
                         g_watch.activeFile = info.activeFile;
                         g_watch.switched = Now();
                     }
+                    if (live && !info.busy && CanRunPaused()) {
+                        CheckAlive();
+                    }
                     missed = KeepPose(race, race || Now() - g_watch.switched < 2.0);
                 } else {
                     for (auto& chain : g_watch.chains) {
@@ -472,6 +583,7 @@ namespace Frame
                 AutoRecord(root, info, step);
                 Report(race);
                 Record(root, info, missed);
+                Stretch(info.active ? Tuner::Stretch() : 0.0f);
             }
             Overlay::OnFrame();
         }
@@ -501,7 +613,6 @@ namespace Frame
         };
         Hidden            g_hidden;
         std::atomic<bool> g_canRunPaused{ false };
-        std::uintptr_t    g_beforeTarget = 0;  // where the game's call went after "Before" was put in
 
         void HidePause(RE::Main* a_main)
         {
@@ -554,6 +665,7 @@ namespace Frame
             static void thunk(RE::Main* a_main)
             {
                 func(a_main);  // the game
+                Unstretch();
                 if (CanRunPaused()) {
                     HidePause(a_main);
                 }
@@ -612,7 +724,7 @@ namespace Frame
         }
     }
 
-    bool CanRunPaused() { return g_canRunPaused && !Settings::Get().raceMenuUnpause; }
+    bool CanRunPaused() { return g_canRunPaused && !g_pausedFails; }
 
     RE::NiTransform RestLocal(const RE::NiAVObject* a_bone)
     {

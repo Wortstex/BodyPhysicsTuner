@@ -1,3 +1,4 @@
+#include "Forces.h"
 #include "Frame.h"
 #include "Npcs.h"
 #include "Settings.h"
@@ -29,6 +30,7 @@ namespace
         case SKSE::MessagingInterface::kPostLoad:
             // every plugin is loaded now, so SKSE Menu Framework can be found
             UI::Register();
+            Forces::Listen();
             Frame::InstallEarly();  // before FSMP takes its place in the frame
             break;
         case SKSE::MessagingInterface::kDataLoaded:

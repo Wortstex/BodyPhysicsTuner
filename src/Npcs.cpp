@@ -1,5 +1,7 @@
 #include "Npcs.h"
 
+#include "Forces.h"
+
 #include "BodySize.h"
 #include "DynamicHDT.h"
 #include "PhysicsXml.h"
@@ -244,7 +246,9 @@ namespace Npcs
             env.sag = BodySize::SagDirections(actor, *bestFile);
             env.helper = BodySize::HelperBones(actor, *bestFile);
             env.arm = BodySize::BreastArms(actor, *bestFile);
+            env.firstTag = Settings::Get().pluginForces && Forces::Connected() ? Forces::NewTags() : 0;
             const auto generated = PhysicsXml::Generate(*bestFile, tuning, &scale.mass, &scale.room, &env);
+            Forces::Add(generated.live);
             const auto name = std::format("{:08X}_{}_{}.xml", a_id, tag, number);
             const auto newPath = std::format("{}\\{}", kNpcRel, name);
             std::error_code ec;

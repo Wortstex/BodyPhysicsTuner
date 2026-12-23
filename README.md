@@ -35,11 +35,13 @@ Want a part to hang lower? Use **Let it hang**. The green line below the sliders
   then rests for a minute and tells you, instead of restarting your physics forever.
 - Real size (Size tab): breasts of 3BA-like bodies get a two-sided spring based on measurements of a real breast (Cai, Chen et al. 2018):
   soft while rising, about 9x as firm when dropping. It uses the empty skeleton bones `NPC L/R ScaleBreast` (XP32 / XPMSSE) if nothing else does.
+- Extra forces (Size tab): uses FSMP's official plugin interface (version 2) for the speed brake, a rounded ribcage and sliders that show while
+  you drag them. If your FSMP has no matching interface, the tuner says so and works without it.
 - Pose keeper: puts the physics pose back in frames where FSMP skips it (that showed as flicker), and can record your movement
   (Settings tab) to `BodyPhysicsTuner_motion.csv` in the log folder.
-- RaceMenu is safe: the tuner pauses while it's open and puts your tuning back afterwards. Optional: keep your tuning and live physics running in RaceMenu (Settings tab). The game stays paused there, only the physics keeps running.
+- RaceMenu is safe: the tuner pauses while it's open and puts your tuning back afterwards. Optional: keep your tuning and live physics running in RaceMenu (Settings tab). The game stays paused there, only the physics keeps running. The weight follows your RaceMenu sliders about a second after you let go.
 - Logs: `Documents/My Games/Skyrim Special Edition/SKSE/BodyPhysicsTuner.log` (this session) and `BodyPhysicsTuner.prev.log` (the one before).
 - Something wrong? Press **Rescan**, or set **Use my tuning** to **Off**. The log is
   `Documents\My Games\Skyrim Special Edition\SKSE\BodyPhysicsTuner.log`.
 
-Uses SKSE Menu Framework's header (MIT, Thiago099), CommonLibSSE-NG and pugixml.
+Uses SKSE Menu Framework's header (MIT, Thiago099), CommonLibSSE-NG, pugixml and headers of the Bullet physics library (zlib license, `src/ext/bullet`).

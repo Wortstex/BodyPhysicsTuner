@@ -1,5 +1,6 @@
 #include "UI.h"
 
+#include "Forces.h"
 #include "Frame.h"
 #include "Npcs.h"
 #include "Overlay.h"
@@ -34,7 +35,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.11.1";
+        constexpr const char* kVersion = "2.13.0";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -246,11 +247,66 @@ namespace UI
             "The bigger the part, the more this does. It does nothing on a part that uses Real gravity or Let it hang." };
         constexpr Help kSwingHelp{ "Swing",
             "WHAT IT IS\n"
-            "How much breasts and butt move when you walk, run, turn and land. It doesn't change how low they hang.\n\n"
+            "How FAR breasts and butt move when you walk, run, turn and land. How long they keep moving is After-swing.\n\n"
             "0 = held firmly, like in a good bra: follows the body, no extra swinging.\n"
             "1 = a bare breast without any support, as measured. In Skyrim that looks wild on big ones, because the character bobs, starts and "
             "stops much harder than a real person.\n\n"
             "EXAMPLE: flies all over the place? Lower it. Looks stiff? Raise it a little." };
+        constexpr Help kAfterHelp{ "After-swing",
+            "WHAT IT IS\n"
+            "How LONG breasts and butt keep moving after you stop, turn or land.\n\n"
+            "0 = still almost at once.\n"
+            "1 = keeps wobbling for several seconds.\n\n"
+            "Big ones keep moving longer than small ones by themselves." };
+        constexpr Help kTiltHelp{ "Tilt",
+            "WHAT IT IS\n"
+            "How far the breasts turn down under their weight. They turn as a whole, so they keep their shape.\n\n"
+            "0 = keep the angle from BodySlide.\n"
+            "HIGHER: the front points lower.\n\n"
+            "The bigger the breasts, the more this does." };
+        constexpr Help kSinkHelp{ "Sink",
+            "WHAT IT IS\n"
+            "How far the breasts slide down without turning.\n\n"
+            "0 = the upper edge stays where it is.\n"
+            "HIGHER: sits lower on the chest, but stretches the skin above and looks flatter." };
+        constexpr Help kSideHelp{ "Sideways",
+            "WHAT IT IS\n"
+            "How much the breasts move left and right when you turn, lean or walk.\n\n"
+            "HIGHER: sway further to the sides.\n"
+            "LOWER: stay in the middle. Lower it if they go through your arms or each other." };
+        constexpr Help kFrontHelp{ "Front jiggle",
+            "WHAT IT IS\n"
+            "Extra movement of the front half and the nipple, on top of the whole breast moving.\n\n"
+            "0 = the breast moves as one piece and keeps its shape best.\n"
+            "HIGHER: softer front. High values bend the shape." };
+        constexpr Help kPressHelp{ "Press into chest",
+            "WHAT IT IS\n"
+            "How far the breasts can be pushed back into the chest, for example when you start to run.\n\n"
+            "0 = the chest is a wall.\n"
+            "HIGHER: more squash. High values can go through the body." };
+        constexpr Help kClearHelp{ "Keep off body",
+            "WHAT IT IS\n"
+            "When a breast tilts, its underside turns toward the ribs. This moves the breast forward a little so it doesn't end up inside.\n\n"
+            "HIGHER: raise it if the underside goes into the body.\n"
+            "LOWER: closer to the chest. Lower it if you see a gap or stretched skin." };
+        constexpr Help kStretchHelp{ "Squash and stretch",
+            "WHAT IT IS\n"
+            "Flesh keeps its volume. This draws a breast thinner while it's pulled long and rounder while it's pressed together.\n\n"
+            "0 = off.\n"
+            "1 = as much as real volume would need. It's subtle, a few percent.\n"
+            "HIGHER: exaggerated, like in a cartoon.\n\n"
+            "Only on your own character. It's experimental: turn it off if the skin or its light looks wrong." };
+        constexpr Help kBrakeHelp{ "Speed brake",
+            "WHAT IT IS\n"
+            "Slows down fast movement only. Small, slow movement stays free.\n\n"
+            "When your steps match the breast's own rhythm, every step adds a bit and it swings higher and higher. This stops that.\n\n"
+            "HIGHER: calmer when you run and land.\n"
+            "LOWER: wilder. 0 = off." };
+        constexpr Help kRibsHelp{ "Rib contact",
+            "WHAT IT IS\n"
+            "A rounded, invisible ribcage behind the breasts. When a breast gets pushed down or back, its underside comes to rest on it.\n\n"
+            "HIGHER: firmer ribs.\n"
+            "LOWER: sinks in more. 0 = off." };
         constexpr Help kNormalHelp{ "Normal size",
             "WHAT IT IS\n"
             "The volume that counts as x1. Bigger than that gets heavier, smaller gets lighter. NPCs are compared to the same numbers.\n"
@@ -1545,25 +1601,101 @@ namespace UI
             HelpMarker(kSizeHelp.label, kSizeHelp.text);
 
             BeginDisabled(!g_working.size.enabled);
-            Label(kEffectHelp.label, 8.0f);
+            Label(kEffectHelp.label, 10.5f);
             SliderFloat("##sizeEffect", &g_working.size.effect, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             if (IsItemDeactivatedAfterEdit()) {
                 g_changed = true;
             }
             HelpMarker(kEffectHelp.label, kEffectHelp.text);
-            Label(kHeavyHelp.label, 8.0f);
+            Label(kHeavyHelp.label, 10.5f);
             SliderFloat("##sizeHeavy", &g_working.size.heavy, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             if (IsItemDeactivatedAfterEdit()) {
                 g_changed = true;
             }
             HelpMarker(kHeavyHelp.label, kHeavyHelp.text);
-            Label(kSwingHelp.label, 8.0f);
+            Label(kSwingHelp.label, 10.5f);
             SliderFloat("##sizeSwing", &g_working.size.swing, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             if (IsItemDeactivatedAfterEdit()) {
                 g_changed = true;
             }
             HelpMarker(kSwingHelp.label, kSwingHelp.text);
+            auto slider = [](const Help& a_help, const char* a_id, float& a_value, float a_max) {
+                Label(a_help.label, 10.5f);
+                SliderFloat(a_id, &a_value, 0.0f, a_max, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (IsItemDeactivatedAfterEdit()) {
+                    g_changed = true;
+                }
+                HelpMarker(a_help.label, a_help.text);
+            };
+            auto& size = g_working.size;
+            slider(kAfterHelp, "##sizeAfter", size.after, 1.0f);
+
+            SeparatorText("Breast shape while hanging");
+            auto style = [&](const char* a_name, float a_tilt, float a_sink) {
+                if (Button(a_name)) {
+                    size.tilt = a_tilt;
+                    size.sink = a_sink;
+                    g_changed = true;
+                }
+                SameLine();
+            };
+            style("Tilt", 1.3f, 0.2f);
+            style("Mixed", 1.0f, 1.0f);
+            style("Slide down", 0.2f, 2.0f);
+            HelpMarker("Tilt, Mixed, Slide down",
+                "WHAT IT IS\nThree starting points for the two sliders below.\n\n"
+                "TILT: turns down and keeps its shape.\n"
+                "MIXED: mostly turns, slides a little.\n"
+                "SLIDE DOWN: keeps its angle and moves down. That stretches the skin above and looks flatter.");
+            slider(kTiltHelp, "##sizeTilt", size.tilt, 2.0f);
+            slider(kSinkHelp, "##sizeSink", size.sink, 2.0f);
+
+            SeparatorText("Fine tuning, breasts");
+            slider(kSideHelp, "##sizeSide", size.side, 2.0f);
+            slider(kFrontHelp, "##sizeFront", size.front, 2.0f);
+            slider(kPressHelp, "##sizePress", size.press, 1.0f);
+            slider(kClearHelp, "##sizeClear", size.clear, 2.0f);
+            slider(kStretchHelp, "##sizeStretch", size.stretch, 2.0f);
+
+            SeparatorText("Extra forces (FSMP plugin interface)");
+            auto& options = Settings::Get();
+            if (!Forces::Connected()) {
+                TextColored(kYellow, "Not available: %s", Forces::Status().c_str());
+            } else {
+                if (Checkbox("Use extra forces", &options.pluginForces)) {
+                    options.Save();
+                    g_changed = true;
+                }
+                HelpMarker("Use extra forces",
+                    "WHAT IT IS\nFSMP lets other plugins push on the physics while it runs. With this on:\n"
+                    "- the two sliders below work,\n"
+                    "- Heaviness, Tilt, Sink and Keep off body show while you drag them, without restarting the physics.\n\n"
+                    "If the game crashes or the body goes wild since you use it, switch it off. Everything else keeps working.");
+                BeginDisabled(!options.pluginForces);
+                slider(kBrakeHelp, "##sizeBrake", size.brake, 1.0f);
+                slider(kRibsHelp, "##sizeRibs", size.ribs, 1.5f);
+                EndDisabled();
+                if (options.pluginForces) {
+                    TextDisabled("Pushing on %d bones right now.", Forces::Working());
+                }
+            }
+            if (Button("Reset all sliders on this tab")) {
+                const bool enabled = size.enabled;
+                size = SizeTune{};
+                size.enabled = enabled;
+                g_changed = true;
+            }
             EndDisabled();
+            // while you drag: show it with plugin forces
+            {
+                static SizeTune shown{};
+                if (g_working.size != shown) {
+                    shown = g_working.size;
+                    if (!g_changed && Settings::Get().livePreview) {
+                        Tuner::Preview(g_working);
+                    }
+                }
+            }
             // this tab saves itself: it's one simple set of values, and it kept getting lost
             if (auto& settings = Settings::Get(); g_changed && g_working.size != settings.saved.size) {
                 settings.saved.size = g_working.size;
@@ -1970,11 +2102,6 @@ namespace UI
             if (Checkbox("Run physics in RaceMenu (experimental)", &settings.raceMenuLive)) {
                 settings.Save();
             }
-            BeginDisabled(!settings.raceMenuLive);
-            if (Checkbox("Nothing moves? Un-pause the whole game instead", &settings.raceMenuUnpause)) {
-                settings.Save();
-            }
-            EndDisabled();
             Unindent(GetFontSize() * 1.5f);
             EndDisabled();
             HelpMarker("Run physics in RaceMenu",
@@ -1982,8 +2109,8 @@ namespace UI
                 "THIS OPTION hides the pause from FSMP only. The game really stays paused, but the physics keeps running, so you see "
                 "it while you edit. Turning your character works the way it does without this option.\n\n"
                 "It stops while the console, a message box or a loading screen is open. You can switch it on and off while RaceMenu is open.\n\n"
-                "UN-PAUSE THE WHOLE GAME is the older way, for when nothing moves with the option above. Downsides: the world keeps "
-                "running behind RaceMenu (time passes, NPCs act), it can lag, and your character may refuse to turn.\n\n"
+                "The weight follows your sliders: about a second after you let go, your body is measured again.\n\n"
+                "If no bone moves for a few seconds, the tuner un-pauses the game by itself (the older way). Then your character may refuse to turn.\n\n"
                 "It is experimental: if RaceMenu misbehaves or crashes, turn it off.");
             if (a_snap.raceMenuOpen) {
                 TextColored(a_snap.raceMenuLive ? kGreen : kYellow, "%s", a_snap.raceMenuLive ? "Physics is running in RaceMenu right now." : "Physics is paused in RaceMenu right now.");

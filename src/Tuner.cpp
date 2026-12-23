@@ -1,3 +1,4 @@
+#include "Forces.h"
 #include "Frame.h"
 #include "Tuner.h"
 
@@ -17,9 +18,20 @@ namespace Tuner
             Tuning tune{};
         };
 
+        // A generated file and everything it was made from, to change it while it runs (plugin forces)
+        struct Built
+        {
+            const PhysicsXml::File* file = nullptr;
+            Tuning                  tune{};
+            PhysicsXml::Env         env{};
+            PhysicsXml::Result      result{};
+        };
+
         // everything about one physics file
         struct Slot
         {
+            std::shared_ptr<const Built> built;            // the last file we made
+            bool                         onBody = false;   // ... and it is on the character, as far as we know
             RE::FormID                         addonID = 0;  // the armor addon that carries the physics
             RE::FormID                         armorID = 0;  // the armor it belongs to (for equip events)
             std::string                        originalPath;
@@ -77,6 +89,8 @@ namespace Tuner
             std::string cbpcStatus;
 
             BodySize::Sizes measured{};
+            BodySize::Sizes usedSizes{};  // what the weight on your character is based on
+            BodySize::Sizes seenSizes{};  // the last look, to see if a slider is still moving
             BodySize::Sizes normal = Settings::DefaultNormal();
             BodySize::Scale scale{};
             std::string     support;
@@ -433,6 +447,7 @@ namespace Tuner
             std::string support;
             env.helper = BodySize::HelperBones(a_player, a_file, &support);
             env.arm = BodySize::BreastArms(a_player, a_file);
+            env.firstTag = Settings::Get().pluginForces && Forces::Connected() ? Forces::NewTags() : 0;
             if (a_ch == kBody && a_tune.size.enabled) {
                 bool changed = false;
                 {
@@ -459,6 +474,9 @@ namespace Tuner
                     }
                 }
                 scale = BodySize::ComputeScale(S().measured, S().normal, a_tune.size);
+                if (a_ch == kBody) {
+                    S().usedSizes = S().measured;
+                }
                 S().scale = scale;
                 if (!sag.empty()) {
                     slot.sag = std::move(sag);
@@ -477,8 +495,8 @@ namespace Tuner
             }
             const auto generated = PhysicsXml::Generate(a_file, a_tune, &scale.mass, &scale.room, &env);
             if (a_ch == kBody && a_tune.size.enabled) {
-                logger::info("Real size: effect {:.2f}, heaviness {:.2f}, swing {:.2f} | breasts {:.0f} ml = {:.2f}x weight, butt {:.0f} ml = {:.2f}x", a_tune.size.effect,
-                    a_tune.size.heavy, a_tune.size.swing, measured[0], scale.mass[0], measured[1], scale.mass[1]);
+                logger::info("Real size: effect {:.2f}, heaviness {:.2f}, swing {:.2f}, after {:.2f}, tilt {:.2f}, sink {:.2f}, side {:.2f}, front {:.2f}, press {:.2f}, off body {:.2f}, brake {:.2f}, ribs {:.2f}, stretch {:.2f} | breasts {:.0f} ml = {:.2f}x weight, butt {:.0f} ml = {:.2f}x", a_tune.size.effect,
+                    a_tune.size.heavy, a_tune.size.swing, a_tune.size.after, a_tune.size.tilt, a_tune.size.sink, a_tune.size.side, a_tune.size.front, a_tune.size.press, a_tune.size.clear, a_tune.size.brake, a_tune.size.ribs, a_tune.size.stretch, measured[0], scale.mass[0], measured[1], scale.mass[1]);
             }
             const auto original = PhysicsXml::Generate(a_file, Tuning{}, nullptr, nullptr, &env);
             {
@@ -490,9 +508,62 @@ namespace Tuner
                 slot.dropFile = original.drop;
                 slot.capped = generated.capped;
             }
+            Forces::Add(generated.live);
+            {
+                auto built = std::make_shared<Built>(Built{ &a_file, a_tune, env, generated });
+                std::scoped_lock lock(S().mutex);
+                S().slots[a_ch].built = std::move(built);
+                S().slots[a_ch].onBody = false;
+            }
             std::ofstream out(GeneratedDir() / a_name, std::ios::binary | std::ios::trunc);
             out << generated.xml;
             return static_cast<bool>(out);
+        }
+
+        // The file for these values, worked out from what we measured last time. Nothing is written.
+        std::optional<PhysicsXml::Result> Imagine(int a_ch, const Tuning& a_tune, std::shared_ptr<const Built>& a_built)
+        {
+            std::shared_ptr<PhysicsXml::File> file;
+            BodySize::Scale                   scale;
+            {
+                std::scoped_lock lock(S().mutex);
+                const auto& slot = S().slots[a_ch];
+                if (!slot.built || !slot.onBody || slot.built->result.live.empty() || slot.built->file != slot.file.get()) {
+                    return std::nullopt;
+                }
+                a_built = slot.built;
+                file = slot.file;
+                scale = BodySize::ComputeScale(S().usedSizes, S().normal, a_tune.size);
+            }
+            auto wanted = PhysicsXml::Generate(*file, a_tune, &scale.mass, &scale.room, &a_built->env);
+            if (wanted.live.size() != a_built->result.live.size()) {
+                return std::nullopt;
+            }
+            return wanted;
+        }
+
+        // Only values that plugin forces can change? Then FSMP keeps its file and nothing restarts.
+        bool ChangeLive(int a_ch, const Tuning& a_tune)
+        {
+            std::shared_ptr<const Built> built;
+            if (!Settings::Get().pluginForces || !Forces::Connected()) {
+                return false;
+            }
+            auto wanted = Imagine(a_ch, a_tune, built);
+            if (!wanted || !PhysicsXml::OnlyLiveChanges(built->result, *wanted)) {
+                return false;
+            }
+            Forces::Change(wanted->live);
+            std::scoped_lock lock(S().mutex);
+            auto& slot = S().slots[a_ch];
+            slot.lastChanged = wanted->changedValues;
+            slot.lastChanges = std::move(wanted->changes);
+            slot.dropNow = wanted->drop;
+            slot.capped = wanted->capped;
+            slot.lastApply = NowSeconds();
+            slot.status = "Your tuning is on your character.";
+            slot.light = Light::Good;
+            return true;
         }
 
         void Send(int a_ch, Request a_request, int a_attempt)
@@ -542,12 +613,18 @@ namespace Tuner
                 return;
             }
 
+            if (!a_request.original && ChangeLive(a_ch, a_request.tune)) {
+                Finish(a_ch);
+                return;
+            }
+
             std::string newPath;
             std::string keepName;
             if (a_request.original) {
                 newPath = originalPath;
                 std::scoped_lock lock(S().mutex);
                 S().slots[a_ch].dropNow = S().slots[a_ch].dropFile;
+                S().slots[a_ch].onBody = false;
             } else {
                 std::uint32_t number = 0;
                 std::string   tag;
@@ -602,6 +679,7 @@ namespace Tuner
                         std::scoped_lock lock(S().mutex);
                         auto& slot = S().slots[a_ch];
                         slot.tuningActive = !a_request.original;
+                        slot.onBody = !a_request.original;
                         slot.activeFile = newPath;
                         slot.lastApply = NowSeconds();
                         slot.status = a_request.original ? "Showing the original physics." : "Your tuning is on your character.";
@@ -674,6 +752,7 @@ namespace Tuner
             {
                 std::scoped_lock lock(S().mutex);
                 S().slots[a_ch].fixing = false;
+                S().slots[a_ch].onBody = false;  // our file isn't there any more, or doesn't fit the body: make a new one
                 active = S().slots[a_ch].active;
             }
             if (active && !active->original) {
@@ -910,7 +989,7 @@ namespace Tuner
                 }
                 g_race.report = now;
                 g_race.frames = g_race.pauses = g_race.noTime = g_race.rebuilds = 0;
-                logger::info("          big turns {} (fastest {:.0f} degrees per frame), 3D root changed {}x{}", g_race.turns, g_race.maxTurn, g_race.roots, CameraNote());
+                logger::info("          big turns {} (fastest {:.2f} degrees per frame), 3D root changed {}x{}", g_race.turns, g_race.maxTurn, g_race.roots, CameraNote());
                 if (g_race.turns > 0) {
                     logger::info("          Those turns are faster than FSMP's 'Limit Rotations' allows. If physics flickers, switch that off in FSMP's own menu.");
                 }
@@ -1040,6 +1119,39 @@ namespace Tuner
             }
         }
 
+        // Your body can change without a new physics file: RaceMenu sliders, weight, body morphs. Then the weight has to follow.
+        // It waits until you let go of the slider, because every change restarts the physics.
+        void CheckSize(RE::Actor* a_player)
+        {
+            std::shared_ptr<const PhysicsXml::File> file;
+            RE::FormID                              addon = 0;
+            {
+                std::scoped_lock lock(S().mutex);
+                auto& slot = S().slots[kBody];
+                if (!slot.file || !slot.active || slot.active->original || !slot.active->tune.size.enabled || slot.inFlight || slot.pending || slot.fixing) {
+                    return;
+                }
+                file = slot.file;
+                addon = slot.addonID;
+            }
+            const auto now = BodySize::Measure(a_player, *file, addon);
+            bool       changed = false, steady = true;
+            {
+                std::scoped_lock lock(S().mutex);
+                for (int i = 0; i < kPartCount; ++i) {
+                    if (now[i] > 50.0 && S().usedSizes[i] > 50.0) {
+                        changed |= std::abs(now[i] / S().usedSizes[i] - 1.0) > 0.03;
+                        steady &= S().seenSizes[i] > 0.0 && std::abs(now[i] / S().seenSizes[i] - 1.0) < 0.005;
+                    }
+                }
+                S().seenSizes = now;
+            }
+            if (changed && steady) {
+                logger::info("Your size changed (breasts now {:.0f} ml, butt {:.0f} ml): adjusting the weight", now[0], now[1]);
+                Restore(kBody);
+            }
+        }
+
         void Watch(std::uint32_t a_id)
         {
             RE::FormID addons[kChannels]{};
@@ -1056,13 +1168,14 @@ namespace Tuner
                 const bool wanting = (!addons[kBody] && !addons[kSoftbody]) || (!S().softPlugin.empty() && !addons[kSoftbody]);
                 search = wanting && !S().discovering && NowSeconds() - S().lastSearch > 15.0;
             }
-            RunLater(RaceMenuOpen() ? 1000 : 3000, [a_id] { Watch(a_id); });
+            RunLater(RaceMenuOpen() ? 700 : 3000, [a_id] { Watch(a_id); });
             RepairPauseCount();
 
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (GamePaused() || !player || !player->Get3D()) {
                 return;
             }
+            CheckSize(player);
             for (int ch = 0; ch < kChannels; ++ch) {
                 auto* addon = addons[ch] ? RE::TESForm::LookupByID<RE::TESObjectARMA>(addons[ch]) : nullptr;
                 if (addon) {
@@ -1309,6 +1422,43 @@ namespace Tuner
     void Apply(const Tuning& a_tuning, Channel a_channel)
     {
         Queue(a_channel, Request{ false, a_tuning }, true);
+    }
+
+    void Preview(const Tuning& a_tuning)
+    {
+        static std::mutex            mutex;
+        static std::optional<Tuning> next;
+        {
+            std::scoped_lock lock(mutex);
+            const bool waiting = next.has_value();
+            next = a_tuning;  // only the newest one counts
+            if (waiting) {
+                return;
+            }
+        }
+        RunOnMain([] {
+            std::optional<Tuning> tune;
+            {
+                std::scoped_lock lock(mutex);
+                tune.swap(next);
+            }
+            std::shared_ptr<const Built> built;
+            if (!tune) {
+                return;
+            }
+            const auto wanted = Imagine(kBody, *tune, built);
+            // these change how strong the springs are: a preview would lie, so they wait until you let go
+            if (wanted && built->tune.size.swing == tune->size.swing && built->tune.size.after == tune->size.after && built->tune.size.effect == tune->size.effect) {
+                Forces::Change(wanted->live);
+            }
+        });
+    }
+
+    float Stretch()
+    {
+        std::scoped_lock lock(S().mutex);
+        const auto& slot = S().slots[kBody];
+        return slot.tuningActive && slot.active && !slot.active->original && slot.active->tune.size.enabled ? slot.active->tune.size.stretch : 0.0f;
     }
 
     void ApplyBoth(const Tuning& a_body, const Tuning& a_soft)

@@ -5,7 +5,7 @@ set_xmakever("3.0.0")
 includes("lib/commonlibsse-ng")
 
 set_project("BodyPhysicsTuner")
-set_version("2.11.1")
+set_version("2.13.0")
 set_license("MIT")
 
 set_languages("c++23")
@@ -26,9 +26,9 @@ target("BodyPhysicsTuner")
     })
 
     add_packages("pugixml")
-    add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX", "UNICODE", "_UNICODE")
+    add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX", "BT_USE_SSE_IN_API", "UNICODE", "_UNICODE")
 
     add_files("src/**.cpp")
     add_headerfiles("src/**.h", "include/**.h")
-    add_includedirs("src", "include")
+    add_includedirs("src", "include", "src/ext/bullet")
     set_pcxxheader("src/PCH.h")

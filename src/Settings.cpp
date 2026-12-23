@@ -132,6 +132,7 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
     std::string section;
     std::string sectionRaw;
     std::string line;
+    bool        hasAfter = false;
     while (std::getline(file, line)) {
         line = Trim(line);
         if (line.empty() || line[0] == ';' || line[0] == '#') {
@@ -169,7 +170,28 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
             } else if (key == "autorecord") {
                 autoRecord = ToBool(value);
             } else if (key == "swing") {
-                saved.size.swing = std::clamp(ToFloat(value, 0.35f), 0.0f, 1.0f);
+                saved.size.swing = std::clamp(ToFloat(value, 0.5f), 0.0f, 1.0f);
+            } else if (key == "afterswing") {
+                saved.size.after = std::clamp(ToFloat(value, 0.7f), 0.0f, 1.0f);
+                hasAfter = true;
+            } else if (key == "tilt") {
+                saved.size.tilt = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            } else if (key == "sink") {
+                saved.size.sink = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            } else if (key == "sidemovement") {
+                saved.size.side = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            } else if (key == "frontmovement") {
+                saved.size.front = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            } else if (key == "pressin") {
+                saved.size.press = std::clamp(ToFloat(value, 0.1f), 0.0f, 1.0f);
+            } else if (key == "speedbrake") {
+                saved.size.brake = std::clamp(ToFloat(value, 0.5f), 0.0f, 1.0f);
+            } else if (key == "ribcontact") {
+                saved.size.ribs = std::clamp(ToFloat(value, 1.0f), 0.0f, 1.5f);
+            } else if (key == "squashstretch") {
+                saved.size.stretch = std::clamp(ToFloat(value, 0.0f), 0.0f, 2.0f);
+            } else if (key == "keepoffbody") {
+                saved.size.clear = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
             } else if (key == "keepgamerunning") {
                 keepGameRunning = ToBool(value);
             } else if (key == "showonbody") {
@@ -180,10 +202,10 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
                 showBones = ToBool(value);
             } else if (key == "racemenukeep") {
                 raceMenuKeep = ToBool(value);
+            } else if (key == "pluginforces") {
+                pluginForces = ToBool(value);
             } else if (key == "racemenulive") {
                 raceMenuLive = ToBool(value);
-            } else if (key == "racemenuunpause") {
-                raceMenuUnpause = ToBool(value);
             } else if (key == "racemenudelay") {
                 raceMenuDelay = std::clamp(ToFloat(value, 2.0f), 0.5f, 30.0f);
             }
@@ -277,6 +299,10 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
         }
     }
     logger::info("Settings loaded from {} (mode = {})", a_path.string(), mode == Mode::Off ? "Off" : "Player");
+    if (!hasAfter) {  // written by an older version, where Swing meant distance and duration at once
+        saved.size.swing = SizeTune{}.swing;
+    }
+    softbody.size = saved.size;  // the Size tab is one set of values for both
     return true;
 }
 
@@ -300,6 +326,16 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << std::format("RealSizeEffect = {:.3f}\n", saved.size.effect);
     file << std::format("Heaviness = {:.3f}\n", saved.size.heavy);
     file << std::format("Swing = {:.3f}\n", saved.size.swing);
+    file << std::format("AfterSwing = {:.3f}\n", saved.size.after);
+    file << std::format("Tilt = {:.3f}\n", saved.size.tilt);
+    file << std::format("Sink = {:.3f}\n", saved.size.sink);
+    file << std::format("SideMovement = {:.3f}\n", saved.size.side);
+    file << std::format("FrontMovement = {:.3f}\n", saved.size.front);
+    file << std::format("PressIn = {:.3f}\n", saved.size.press);
+    file << std::format("KeepOffBody = {:.3f}\n", saved.size.clear);
+    file << std::format("SpeedBrake = {:.3f}\n", saved.size.brake);
+    file << std::format("RibContact = {:.3f}\n", saved.size.ribs);
+    file << std::format("SquashStretch = {:.3f}\n", saved.size.stretch);
     file << "KeepGameRunning = " << (keepGameRunning ? 1 : 0) << "\n";
     file << "ShowOnBody = " << (showOnBody ? 1 : 0) << "\n";
     file << "HighlightStyle = " << highlightStyle << "\n";
@@ -307,8 +343,8 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << "RaceMenuKeep = " << (raceMenuKeep ? 1 : 0) << "\n";
     file << std::format("RaceMenuDelay = {:.2f}\n", raceMenuDelay);
     file << "AutoRecord = " << (autoRecord ? 1 : 0) << "\n";
+    file << "PluginForces = " << (pluginForces ? 1 : 0) << "\n";
     file << "RaceMenuLive = " << (raceMenuLive ? 1 : 0) << "\n";
-    file << "RaceMenuUnpause = " << (raceMenuUnpause ? 1 : 0) << "\n";
 
     if (!ranges.empty()) {
         file << "\n[Ranges]\n";

@@ -112,7 +112,19 @@ struct SizeTune
     float effect = 1.0f;  // 1 = physically real (twice the volume = twice the mass)
     float heavy = 1.0f;   // how heavy big parts feel: how far they hang and how slowly they swing
 
-    float swing = 0.35f;   // how much breasts and butt move: 0 = held firmly, 1 = like a bare breast without any support
+    float swing = 0.5f;    // how FAR breasts and butt move: 0 = held firmly, 1 = like a bare breast without any support
+    float after = 0.7f;    // how LONG they keep moving: 0 = still at once, 1 = wobbles for a long time
+
+    // breasts only, 1 = the normal amount
+    float tilt = 1.0f;     // how far they turn down
+    float sink = 1.0f;     // how far they slide down (this is what flattens them)
+    float side = 1.0f;     // sideways movement
+    float front = 1.0f;    // own movement of the front
+    float press = 0.1f;    // how far they can be pushed into the chest: 0 = not at all, 1 = as far as the body file allows
+    float brake = 0.5f;    // slows fast movement only (needs FSMP's plugin interface)
+    float ribs = 1.0f;     // how firmly the ribs push back when a breast is pressed onto them (same)
+    float stretch = 0.0f;  // squash and stretch: thinner when stretched, rounder when squashed. 0 = off
+    float clear = 1.0f;    // moved a bit away from the chest while they hang, so the underside doesn't end up inside the body
 
     bool operator==(const SizeTune&) const = default;
 };
@@ -167,8 +179,8 @@ struct Settings
     bool  raceMenuKeep = false;     // keep the tuning on while RaceMenu is open
     float raceMenuDelay = 2.0f;     // seconds to wait before (re)applying around RaceMenu
     bool  autoRecord = true;       // record 20 seconds of movement after the physics changed (for checking it outside the game)
+    bool  pluginForces = true;      // use FSMP's plugin interface if it's there
     bool  raceMenuLive = false;     // physics runs in RaceMenu (experimental)
-    bool  raceMenuUnpause = false;  // the old way: let the whole game run behind RaceMenu
 
     // your own slider limits: slider id -> (min, max)
     std::map<std::string, std::pair<float, float>> ranges;

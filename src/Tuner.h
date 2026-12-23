@@ -90,6 +90,8 @@ namespace Tuner
     bool      InRaceMenu();
     bool      PhysicsDespitePause();  // RaceMenu is open and you want physics there
     void     Apply(const Tuning& a_tuning, Channel a_channel = kBody);  // show these values on your character now
+    void     Preview(const Tuning& a_tuning);  // while you drag a slider: shown with plugin forces, nothing is saved or restarted
+    float    Stretch();                    // squash and stretch, 0 = off
     void     ShowOriginal();                // switch back to the files' own physics
     void     ApplyBoth(const Tuning& a_body, const Tuning& a_soft);
     void     Rescan();                      // look for the physics files again

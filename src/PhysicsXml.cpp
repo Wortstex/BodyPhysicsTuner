@@ -163,6 +163,8 @@ namespace PhysicsXml
             }
         }
 
+        float Square(float a_value) { return a_value * a_value; }
+
         Axis3 Uniform(float a_value) { return Axis3{ a_value, a_value, a_value }; }
 
         Axis3 Mul(const Axis3& a, const Axis3& b) { return Axis3{ a.x * b.x, a.y * b.y, a.z * b.z }; }
@@ -262,7 +264,6 @@ namespace PhysicsXml
         // stand upright. What's left to see grows with the size: twice the volume hangs about 1.6x as far.
         // As soon as you bend, lie down or jump, the full weight shows.
         constexpr float kRealGravity = 1.0f;
-        constexpr float kRealDamping = 0.18f;   // share of critical damping: one or two swings, then still
 
         // Breasts, "Real size": two springs instead of one.
         // Measured on a real breast that was lifted and dropped (Cai, Chen et al. 2018, J. Biomechanics): below its resting
@@ -271,12 +272,10 @@ namespace PhysicsXml
         // Half a swing took 0.143 s above and 0.05 s below, for a small breast of about 0.16 kg.
         constexpr float kTissueAbove = 22.0f;      // radians per second
         constexpr float kTissueBelow = 62.8f;
-        constexpr float kTissueCalmAbove = 0.26f;  // damping, share of critical
-        constexpr float kTissueCalmBelow = 0.10f;
         constexpr float kTissueMass = 0.34f;       // that breast compared to "normal" (500 ml each)
         constexpr float kTissueSide = 1.7f;        // forward and sideways: between the two (not measured by anyone I know of)
         constexpr float kTissueRise = 1.7f;        // room above the modeled place, game units at normal size
-        constexpr float kTissueDrop = 9.0f;        // room downward past the resting place, if a helper bone catches it
+        constexpr float kTissueDrop = 5.0f;        // room downward past the resting place, if a helper bone catches it
         constexpr float kTissueStop = 0.2f;        // ... and without a helper bone: a springy stop just below it
         constexpr float kTissueStopBounce = 0.6f;
 
@@ -286,28 +285,40 @@ namespace PhysicsXml
         constexpr float kHeldSpeed = 1.6f;       // times as fast
         constexpr float kHeldSize = 1.0f / 6.0f; // size slows it down less
         constexpr float kHeldAbove = 1.4f;       // also firm above the resting place, or it would float up while running
-        constexpr float kHeldCalm = 0.65f;
         constexpr float kHeldRise = 1.0f;
-        constexpr float kHeldDrop = 3.0f;
+        constexpr float kHeldDrop = 2.0f;
 
         constexpr float kTiltRest = 0.21f;       // radians a breast of normal size tilts down at rest
-        constexpr float kTiltMost = 0.55f;
+        constexpr float kTiltMost = 0.80f;
+        constexpr float kClear = 0.25f;          // share of the breast's radius it moves out, times how far it tilts
+        constexpr float kBreastRadius = 3.46f;   // game units, a ball of 500 ml
         constexpr float kTurnSign = -1.0f;
         constexpr float kHeldTilt = 17.0f, kFreeTilt = 12.0f;  // radians per second
-        constexpr float kFreeTiltCalm = 0.40f;
         constexpr float kTurnArm = 11.0f;        // 3.3 units squared
         constexpr float kFrontCalm = 3.0f;       // the front bones when held firmly: times as calm
         constexpr float kFrontRoom = 0.6f;       // ... and this much of their room
+
+        // Butt, "Real size": muscle with a layer of fat on it. Much firmer than a breast: short, quick wobbles, hardly any hanging.
+        // (Relaxed leg tissue wobbles at 10-15 Hz. I found no measurement for the butt itself, so these are chosen by eye.)
+        constexpr float kButtSpeed = 23.0f;   // radians per second at normal size
+        constexpr float kButtSink = 0.35f;    // game units at normal size
+        constexpr float kButtRoom = 1.1f;
+        constexpr float kButtTurn = 0.06f;    // radians
 
         constexpr float kSwingRoom = 5.0f;      // room to swing further down than it rests, game units at normal size
         constexpr float kRiseRoom = 3.0f;       // room to rise above its modeled place
 
         // how far a part of normal size visibly sinks while standing, in game units
         // A breast that can tilt sinks half as far: it gets down by turning, not by sliding
-        float RealSink(Part a_part, bool a_tilts) { return a_part == Part::Breasts ? (a_tilts ? 0.7f : 1.4f) : 0.8f; }
+        float RealSink(Part a_part, bool a_tilts) { return a_part == Part::Breasts ? (a_tilts ? 0.45f : 1.4f) : 0.8f; }
+
+        // "After-swing": how fast movement dies out, as a share of critical damping (1 = no swing at all). Measured on real
+        // breasts: about 0.2. In the game that looks dead, because half of the energy already goes into the firm lower side.
+        float Calm(const SizeTune& a_size) { return 0.5f * std::pow(0.08f, std::clamp(a_size.after, 0.0f, 1.0f)); }
 
         struct SpringLoad;
         float TissueSink(const SpringLoad& a_load, Part a_part);
+        int   OutAxis(const SpringLoad& a_load);
 
         bool HasRealWeight(const SizeTune& a_size, const PartTune& a_t, Part a_part)
         {
@@ -373,14 +384,40 @@ namespace PhysicsXml
             float heavy = 1.0f;          // your "Heaviness"
             float sagSign = 1.0f;        // are this spring's numbers counted with the movement (1) or against it (-1)?
             float turnSign = 1.0f;       // the same for angles
+            SizeTune size{};             // the Size tab
+            bool  mirrored = false;      // this spring's numbers count the other way round than in the file
             float tissue = 0.0f;         // breasts with "Real size": how fast this size swings, compared to the measured breast (0 = off)
             float swing = 0.3f;          // your "Swing"
             Axis3 arm{ 0, 0, 0 };        // from the bone it hangs on to the breast bone (0,0,0 = unknown: no tilting)
+            bool  butt = false;          // the butt with "Real size"
             bool  helper = false;        // a helper bone does the firm part below the resting place
             bool  sized = false;         // "Real size" is on
             bool  realWeight = false;    // ... and gives this part real weight
             bool  anchored = true;       // tied to the skeleton (not to another moving bone)
         };
+
+        // The same spring, counted from the other bone: every number changes its sign, and lower and upper limits swap
+        void MirrorSpring(pugi::xml_node a_spring, bool a_refA)
+        {
+            ChildOrCreate(a_spring, "useLinearReferenceFrameA").text().set(a_refA ? "true" : "false");
+            auto minus = [](pugi::xml_attribute a_from) { return a_from ? -ParseFloat(a_from.as_string()).value_or(0.0f) : 0.0f; };
+            for (const auto& [lowerTag, upperTag] : { std::pair{ "linearLowerLimit", "linearUpperLimit" }, std::pair{ "angularLowerLimit", "angularUpperLimit" } }) {
+                auto lower = a_spring.child(lowerTag), upper = a_spring.child(upperTag);
+                if (!lower || !upper) {
+                    continue;
+                }
+                for (const char* axis : kAxes) {
+                    const float lo = minus(upper.attribute(axis)), hi = minus(lower.attribute(axis));
+                    if (lower.attribute(axis)) lower.attribute(axis) = lo;
+                    if (upper.attribute(axis)) upper.attribute(axis) = hi;
+                }
+            }
+            for (const char* tag : { "linearEquilibrium", "angularEquilibrium" }) {
+                for (const char* axis : kAxes) {
+                    if (auto a = a_spring.child(tag).attribute(axis)) a = minus(a);
+                }
+            }
+        }
 
         void ApplySpring(pugi::xml_node a_spring, const PartTune& a_t, Part a_part, float a_room, const SpringLoad& a_load, float a_cap, int& a_changed)
         {
@@ -425,10 +462,10 @@ namespace PhysicsXml
                 }
             }
             if (adv.restOffset != kZero3) {
-                AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), adv.restOffset, a_changed);
+                AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), Mul(adv.restOffset, Uniform(a_load.mirrored ? -1.0f : 1.0f)), a_changed);
             }
             if (adv.restAngle != kZero3) {
-                AddXYZ(ChildOrCreate(a_spring, "angularEquilibrium"), adv.restAngle, a_changed);
+                AddXYZ(ChildOrCreate(a_spring, "angularEquilibrium"), Mul(adv.restAngle, Uniform(a_load.mirrored ? -1.0f : 1.0f)), a_changed);
             }
 
             // Tilting: the whole breast turns down around the place where it is attached, like a real one. All its bones turn
@@ -449,7 +486,7 @@ namespace PhysicsXml
                     const float inertia = a_load.massNow * (reach * reach + kTurnArm);
                     const float speed = Lerp(kHeldTilt, kFreeTilt, a_load.swing);
                     const float strength = inertia * speed * speed * a_t.firmness * adv.angStiffness[axis];
-                    const float rest = std::min(kTiltRest * a_load.heavy * std::cbrt(a_load.sizeMass), kTiltMost);
+                    const float rest = std::min(kTiltRest * a_load.size.tilt * a_load.heavy * std::cbrt(a_load.sizeMass), kTiltMost);
                     const float pulled = a_load.pull * reach / std::max(strength, 1.0f);
                     const float room = Lerp(0.20f, 0.30f, a_load.swing) * a_t.range / std::max(a_room, 0.1f);
                     const float upward = Lerp(0.05f, 0.12f, a_load.swing) * a_t.range / std::max(a_room, 0.1f);
@@ -460,11 +497,19 @@ namespace PhysicsXml
                         if (auto a = attrOf(a_tag, axis)) SetAttr(a, number(a_tag, axis), a_value, a_changed, a_spring.child(a_tag));
                     };
                     put("angularStiffness", strength);
-                    put("angularDamping", 2.0f * Lerp(kHeldCalm, kFreeTiltCalm, a_load.swing) * inertia * speed * a_t.calm * adv.angSpringDamping[axis]);
+                    put("angularDamping", 2.0f * Calm(a_load.size) * inertia * speed * a_t.calm * adv.angSpringDamping[axis]);
                     put("angularEquilibrium", turn * (rest - pulled));
                     const float lowest = turn * (rest + room), highest = -turn * upward;
                     put("angularLowerLimit", std::min(lowest, highest));
                     put("angularUpperLimit", std::max(lowest, highest));
+                    // turning left and right: the file's spring is made for a light bone, with real weight it would drift for seconds
+                    const float yaw = strength / std::clamp(a_load.size.side, 0.25f, 2.0f);
+                    if (auto a = attrOf("angularStiffness", down); a && number("angularStiffness", down) < yaw) {
+                        SetAttr(a, number("angularStiffness", down), yaw, a_changed, a_spring.child("angularStiffness"));
+                        if (auto d = attrOf("angularDamping", down)) {
+                            SetAttr(d, number("angularDamping", down), 2.0f * Calm(a_load.size) * std::sqrt(yaw * inertia) * a_t.calm * adv.angSpringDamping[down], a_changed, a_spring.child("angularDamping"));
+                        }
+                    }
                     ChildOrCreate(a_spring, "angularStiffnessLimited").text().set("false");
                 }
             }
@@ -528,6 +573,9 @@ namespace PhysicsXml
                     if (!a_load.anchored) {
                         speed = std::min(kTissueBelow * 0.64f * a_load.tissue, Lerp(28.0f, 14.7f, a_load.swing));  // front part follows closely
                     }
+                    if (a_load.anchored && along <= 0.5f && a_load.arm != kZero3 && i != OutAxis(a_load)) {
+                        speed /= std::sqrt(std::clamp(a_load.size.side, 0.25f, 2.0f));
+                    }
                     speed = std::min(speed, std::sqrt(a_cap) * 2.0f);
                     next = a_load.massNow * speed * speed * factor / (a_load.anchored ? 1.0f : a_load.sharedBy);
                 }
@@ -541,10 +589,10 @@ namespace PhysicsXml
                         const float before = std::min(old, usable) * a_load.massBefore;
                         float       goal = before > 0.0f ? was * std::sqrt(held * a_load.massNow / before) : was;
                         if (a_load.sized) {
-                            goal = std::max(goal, 2.0f * (a_load.realWeight ? Lerp(kHeldCalm, kRealDamping, a_load.swing) : kRealDamping) * std::sqrt(held * a_load.massNow) * std::max(a_t.calm, 0.1f));
+                            goal = std::max(goal, 2.0f * (a_load.realWeight ? Calm(a_load.size) : 0.18f) * std::sqrt(held * a_load.massNow) * std::max(a_t.calm, 0.1f));
                         }
                         if (a_load.tissue > 0.0f) {
-                            goal = 2.0f * Lerp(kHeldCalm, a_load.anchored ? kTissueCalmAbove : 0.35f, a_load.swing) * std::sqrt(held * a_load.massNow) * std::max(a_t.calm * adv.springDamping[i], 0.1f);
+                            goal = 2.0f * std::max(Calm(a_load.size), a_load.anchored ? 0.0f : 0.1f) * std::sqrt(held * a_load.massNow) * std::max(a_t.calm * adv.springDamping[i], 0.1f);
                             SetAttr(damping, was, goal, a_changed, a_spring.child("linearDamping"));
                         } else if (goal > was) {
                             SetAttr(damping, was, goal, a_changed, a_spring.child("linearDamping"));
@@ -553,7 +601,7 @@ namespace PhysicsXml
                 }
                 if (a_load.realWeight && held > 0.0f) {
                     const float side = a_load.sag[i] > 0.0f ? 1.0f : -1.0f;
-                    const float sink = RealSink(a_part, a_load.arm != kZero3) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f) * (a_load.anchored ? 1.0f : 0.35f);
+                    const float sink = RealSink(a_part, a_load.arm != kZero3) * a_load.heavy * (a_part == Part::Breasts ? a_load.size.sink : 1.0f) * std::pow(a_load.sizeMass, 2.0f / 3.0f) * (a_load.anchored ? 1.0f : 0.35f);
                     const float drop = a_load.pull / a_load.sharedBy * along / held;
                     // firm springs wouldn't let it hang that low by themselves: then its resting place is moved down instead
                     if (along > 0.05f && (drop > sink * along || a_load.tissue > 0.0f)) {
@@ -592,16 +640,138 @@ namespace PhysicsXml
                                 }
                             }
                         }
-                        set("linearUpperLimit", hi, side > 0.0f ? down : up);
-                        set("linearLowerLimit", lo, side > 0.0f ? -up : -down);
+                        float upper = side > 0.0f ? down : up;
+                        float lower = side > 0.0f ? -up : -down;
+                        if (a_load.tissue > 0.0f && a_load.arm != kZero3 && along <= 0.5f) {
+                            if (i == OutAxis(a_load)) {
+                                // The chest is a wall: forward is free, backward almost not. And while a breast hangs, its underside
+                                // turns toward the body, so it needs to sit a little further out.
+                                const float out = a_load.arm[i] * a_load.sagSign > 0.0f ? 1.0f : -1.0f;
+                                const float clear = kClear * a_load.size.clear * kBreastRadius * std::cbrt(a_load.sizeMass) *
+                                                    std::sin(std::min(kTiltRest * a_load.size.tilt * a_load.heavy * std::cbrt(a_load.sizeMass), kTiltMost));
+                                Axis3 move{ 0, 0, 0 };
+                                move[i] = out * clear;
+                                AddXYZ(ChildOrCreate(a_spring, "linearEquilibrium"), move, a_changed);
+                                const float room = out > 0.0f ? upper : -lower;
+                                const float back = Lerp(0.15f, room, std::clamp(a_load.size.press, 0.0f, 1.0f)) - clear;
+                                upper = out > 0.0f ? room + clear : back;
+                                lower = out > 0.0f ? -back : -(room + clear);
+                            } else {
+                                upper *= std::max(a_load.size.side, 0.05f);
+                                lower *= std::max(a_load.size.side, 0.05f);
+                            }
+                        }
+                        set("linearUpperLimit", hi, upper);
+                        set("linearLowerLimit", lo, lower);
                     }
                 }
             }
         }
 
+        // which of the spring's axes points away from the chest
+        int OutAxis(const SpringLoad& a_load)
+        {
+            int out = 0;
+            for (int i = 1; i < 3; ++i) {
+                if (std::abs(a_load.arm[i]) > std::abs(a_load.arm[out])) out = i;
+            }
+            return out;
+        }
+
         float TissueSink(const SpringLoad& a_load, Part a_part)
         {
-            return RealSink(a_part, a_load.arm != kZero3) * a_load.heavy * std::pow(a_load.sizeMass, 2.0f / 3.0f);
+            return RealSink(a_part, a_load.arm != kZero3) * a_load.heavy * (a_part == Part::Breasts ? a_load.size.sink : 1.0f) * std::pow(a_load.sizeMass, 2.0f / 3.0f);
+        }
+
+        void ApplyButt(pugi::xml_node a_spring, const PartTune& a_t, float a_room, const SpringLoad& a_load, int& a_changed)
+        {
+            const auto& adv = a_t.adv;
+            auto put = [&](const char* a_tag, int a_axis, float a_value) {
+                FillInXYZ(a_spring, a_tag);
+                auto a = a_spring.child(a_tag).attribute(kAxes[a_axis]);
+                SetAttr(a, ParseFloat(a.as_string()).value_or(0.0f), a_value, a_changed, a_spring.child(a_tag));
+            };
+            const float length = std::cbrt(a_load.sizeMass);
+            const float mass = a_load.massNow / a_load.sharedBy;
+            const float speed = kButtSpeed * Lerp(1.4f, 0.8f, a_load.swing) * std::pow(std::max(length, 0.3f), -0.75f);
+            const float calm = std::clamp(1.4f * Calm(a_load.size), 0.05f, 0.7f) * a_t.calm;
+            const float range = a_t.range / std::max(a_room, 0.1f);
+            for (int i = 0; i < 3; ++i) {
+                const float down = a_load.sag[i];
+                const float k = mass * speed * speed * a_t.firmness * adv.stiffness[i];
+                const float sink = kButtSink * a_load.heavy * length * down;
+                const float room = Lerp(0.35f, kButtRoom, a_load.swing) * length * range;
+                put("linearStiffness", i, k);
+                put("linearDamping", i, 2.0f * calm * adv.springDamping[i] * mass * speed);
+                put("linearEquilibrium", i, sink - a_load.pull / a_load.sharedBy * down / std::max(k, 1.0f) + adv.restOffset[i] * (a_load.mirrored ? -1.0f : 1.0f));
+                put("linearLowerLimit", i, -room * adv.lowerLimit[i] + std::min(sink, 0.0f));
+                put("linearUpperLimit", i, room * adv.upperLimit[i] + std::max(sink, 0.0f));
+                put("linearBounce", i, 0.0f);
+                const float inertia = mass * 2.0f;
+                put("angularStiffness", i, inertia * speed * speed * adv.angStiffness[i]);
+                put("angularDamping", i, 2.0f * calm * inertia * speed * adv.angSpringDamping[i]);
+                put("angularLowerLimit", i, -kButtTurn * range * adv.angLowerLimit[i]);
+                put("angularUpperLimit", i, kButtTurn * range * adv.angUpperLimit[i]);
+                put("angularBounce", i, 0.0f);
+            }
+            ChildOrCreate(a_spring, "linearStiffnessLimited").text().set("false");
+        }
+
+        // The numbers of a finished spring
+        LiveValues ReadLive(pugi::xml_node a_spring)
+        {
+            auto read = [&](const char* a_tag) {
+                Axis3 out{ 0, 0, 0 };
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = ParseFloat(a_spring.child(a_tag).attribute(kAxes[i]).as_string()).value_or(0.0f);
+                }
+                return out;
+            };
+            LiveValues v;
+            v.stiffness = read("linearStiffness");
+            v.damping = read("linearDamping");
+            v.rest = read("linearEquilibrium");
+            v.turnStiffness = read("angularStiffness");
+            v.turnDamping = read("angularDamping");
+            v.turnRest = read("angularEquilibrium");
+            return v;
+        }
+
+        // Where the ribs are and which points of the breast can rest on them
+        void AddRibs(LiveSpring& a_out, const SpringLoad& a_load)
+        {
+            constexpr float kChest = 10.0f;  // about 14 cm: half the width of a ribcage
+            const int       out = OutAxis(a_load);
+            int             down = 0;
+            for (int i = 1; i < 3; ++i) {
+                if (std::abs(a_load.sag[i]) > std::abs(a_load.sag[down])) down = i;
+            }
+            if (down == out) {
+                return;
+            }
+            const int   side = 3 - down - out;
+            const float length = std::cbrt(a_load.sizeMass);
+            const float radius = std::min(kBreastRadius * length, kChest * 0.9f);
+            const float downSign = a_load.sag[down] > 0.0f ? 1.0f : -1.0f;  // (numbers count with the movement here)
+            // (gravity on the front and the springs of the front bones hold it at about 80% of the angle asked for)
+            const float tilt = 0.8f * std::min(kTiltRest * a_load.size.tilt * a_load.heavy * length, kTiltMost);
+            const float clear = kClear * a_load.size.clear * kBreastRadius * length * std::sin(tilt);
+            a_out.outAxis = out;
+            a_out.downAxis = down;
+            a_out.outSign = a_load.arm[out] > 0.0f ? 1.0f : -1.0f;
+            a_out.chest = kChest;
+            const float spots[3][2] = { { 0.9f, 0.0f }, { 0.65f, 0.65f }, { 0.65f, -0.65f } };  // down, sideways
+            for (int i = 0; i < 3; ++i) {
+                const float d = spots[i][0] * radius, s = spots[i][1] * radius;
+                const float o = std::sqrt(kChest * kChest - s * s) - kChest;  // on the ribs
+                a_out.touch[i] = Axis3{ 0, 0, 0 };
+                a_out.touch[i][down] = d * downSign;
+                a_out.touch[i][side] = s;
+                a_out.touch[i][out] = o * a_out.outSign;
+                // hanging: turned down, a bit lower, a bit further out
+                const float restOut = o * std::cos(tilt) - d * std::sin(tilt) + clear;
+                a_out.now.touchRest[i] = std::max(0.0f, kChest - std::sqrt(s * s + (restOut + kChest) * (restOut + kChest)));
+            }
         }
 
         // The firm part below the resting place. FSMP has no spring that works in one direction only (its "non-Hookean"
@@ -617,8 +787,11 @@ namespace PhysicsXml
             const float sink = TissueSink(a_load, a_part) * std::abs(a_load.sag[axis]);
             // FSMP's steps get longer when your FPS drops, up to 1/60 s: design for that, or it explodes after a slowdown
             const float step = std::max(1.0f / 60.0f, 0.25f / std::sqrt(a_cap));
-            const float below = std::min(kTissueBelow * a_load.tissue, 0.9f / step);
-            const float above = std::min(kTissueAbove * a_load.tissue * Lerp(kHeldAbove, 1.0f, a_load.swing), below);
+            // As measured, the lower side is 2.85x as fast. That firm floor also stops all movement after a swing or two, so
+            // "After-swing" makes it softer.
+            const float above = std::min(kTissueAbove * a_load.tissue * Lerp(kHeldAbove, 1.0f, a_load.swing), 0.85f / step);
+            const float firm = Lerp(kTissueBelow / kTissueAbove, 1.1f, 1.0f - Square(1.0f - std::clamp(a_load.size.after, 0.0f, 1.0f)));
+            const float below = std::min(above * firm, 0.9f / step);
             // too light a helper on a stiff spring makes the simulation explode; too heavy a one swallows the bounce
             const float x = below * step * below * step;
             const float light = std::clamp(x / (2.5f - x), 0.15f, 0.6f);
@@ -665,7 +838,7 @@ namespace PhysicsXml
             {
                 auto c = make(a_bone.c_str(), still, false);
                 auto lo = axisOnly(-60.0f, 0.0f), hi = axisOnly(60.0f, 0.0f), k = axisOnly(hold, 0.0f);
-                auto d = axisOnly(2.0f * Lerp(kHeldCalm, kTissueCalmBelow, a_load.swing) * a_load.massNow * below, 0.0f), rest = axisOnly(side * sink, 0.0f);
+                auto d = axisOnly(2.0f * 0.5f * Calm(a_load.size) * a_load.massNow * below, 0.0f), rest = axisOnly(side * sink, 0.0f);
                 xyz(c, "linearLowerLimit", lo.x, lo.y, lo.z);
                 xyz(c, "linearUpperLimit", hi.x, hi.y, hi.z);
                 xyz(c, "angularLowerLimit", 0, 0, 0);
@@ -964,6 +1137,82 @@ namespace PhysicsXml
             }
         }
         return count;
+    }
+
+    std::uint32_t TagOf(float a_linear, float a_angular)
+    {
+        const float one = (a_linear - 0.30f) * 1048576.0f, two = (a_angular - 0.20f) * 1048576.0f;
+        if (!(one > 0.5f && one < kLastTag + 0.5f) || std::abs(one - two) > 0.12f || std::abs(one - std::round(one)) > 0.08f) {
+            return 0;
+        }
+        return static_cast<std::uint32_t>(std::lround(one));
+    }
+
+    bool OnlyLiveChanges(const Result& a_inUse, const Result& a_wanted)
+    {
+        if (a_inUse.live.empty() || a_inUse.live.size() != a_wanted.live.size()) {
+            return false;
+        }
+        pugi::xml_document one, two;
+        if (!one.load_string(a_inUse.xml.c_str()) || !two.load_string(a_wanted.xml.c_str())) {
+            return false;
+        }
+        auto close = [](const char* a_a, const char* a_b, float a_room) {
+            if (std::strcmp(a_a, a_b) == 0) {
+                return true;
+            }
+            const auto a = ParseFloat(a_a), b = ParseFloat(a_b);
+            return a && b && std::abs(*a - *b) <= std::max(a_room, 1e-4f * std::max(std::abs(*a), std::abs(*b)));
+        };
+        std::function<bool(pugi::xml_node, pugi::xml_node, float)> same = [&](pugi::xml_node a, pugi::xml_node b, float a_room) {
+            if (std::strcmp(a.name(), b.name()) != 0 || !close(a.text().as_string(), b.text().as_string(), a_room)) {
+                return false;
+            }
+            auto x = a.first_attribute(), y = b.first_attribute();
+            for (; x && y; x = x.next_attribute(), y = y.next_attribute()) {
+                if (std::strcmp(x.name(), y.name()) != 0 || !close(x.as_string(), y.as_string(), a_room)) {
+                    return false;
+                }
+            }
+            if (x || y) {
+                return false;
+            }
+            const LiveSpring* spring = nullptr;
+            if (std::string_view(a.name()) == "generic-constraint") {
+                for (const auto& s : a_inUse.live) {
+                    if (s.bodyA == a.attribute("bodyA").as_string() && s.bodyB == a.attribute("bodyB").as_string()) {
+                        spring = &s;
+                    }
+                }
+            }
+            auto p = a.first_child(), q = b.first_child();
+            for (; p && q; p = p.next_sibling(), q = q.next_sibling()) {
+                if (p.type() == pugi::node_pcdata) {
+                    continue;
+                }
+                float room = 0.0f;
+                if (spring) {
+                    const std::string_view tag = p.name();
+                    if (tag == "linearEquilibrium" || tag == "angularEquilibrium") {
+                        continue;
+                    }
+                    if (tag.ends_with("Limit")) {  // limits can't change live; a little difference doesn't matter
+                        const bool  linear = tag.starts_with("linear");
+                        float       widest = 0.0f;
+                        const auto  lo = a.child(linear ? "linearLowerLimit" : "angularLowerLimit"), hi = a.child(linear ? "linearUpperLimit" : "angularUpperLimit");
+                        for (const char* axis : kAxes) {
+                            widest = std::max(widest, ParseFloat(hi.attribute(axis).as_string()).value_or(0.0f) - ParseFloat(lo.attribute(axis).as_string()).value_or(0.0f));
+                        }
+                        room = 0.2f * widest;
+                    }
+                }
+                if (!same(p, q, room)) {
+                    return false;
+                }
+            }
+            return !p && !q;
+        };
+        return same(one.child("system"), two.child("system"), 0.0f);
     }
 
     SpringFrame FrameOf(const File& a_file, std::size_t a_spring)
@@ -1300,8 +1549,10 @@ namespace PhysicsXml
             }
             frontTune = a_tuning.parts[static_cast<int>(Part::Breasts)];
             const float swing = std::clamp(a_tuning.size.swing, 0.0f, 1.0f);
-            frontTune.calm *= Lerp(kFrontCalm, 1.0f, swing);
-            frontTune.range *= Lerp(kFrontRoom, 1.0f, swing);
+            const float jiggle = std::clamp(a_tuning.size.front, 0.0f, 2.0f);
+            frontTune.calm *= Lerp(kFrontCalm, 0.6f, std::clamp(a_tuning.size.after, 0.0f, 1.0f));
+            frontTune.range *= Lerp(kFrontRoom, 1.0f, swing) * Lerp(0.15f, 1.0f, std::min(jiggle, 1.0f)) * std::max(jiggle, 1.0f);
+            frontTune.firmness *= std::pow(4.0f, 1.0f - jiggle);
         }
 
         for (const auto& bone : a_file.bones) {
@@ -1353,9 +1604,27 @@ namespace PhysicsXml
         // which moving bone hangs on which: a spring also carries everything below it
         std::vector<SpringFrame> frames;
         std::vector<int>         movingOf, otherOf, parent(a_file.bones.size(), -1);
+        std::vector<char> mirrored;
+        auto isAnchored = [&](std::size_t a_index) {  // tied to the skeleton
+            const auto& s = a_file.springs[a_index];
+            auto moves = [&](const std::string& a_name) {
+                auto it = indexOf.find(a_name);
+                return it != indexOf.end() && massBefore[it->second] > 0.0f;
+            };
+            return moves(s.bodyA) != moves(s.bodyB);
+        };
         for (std::size_t i = 0; i < a_file.springs.size(); ++i) {
             const auto& spring = a_file.springs[i];
             frames.push_back(FrameOf(a_file, i));
+            // Which bone's axes count? 3BA uses the breast's own: once it tilts, "down" points partly into the chest, so its weight
+            // pushes it backward into the body and squashes it. With real weight the chest's axes have to count.
+            const bool breast = frontLight && i < env.arm.size() && env.arm[i] != kZero3 && HoldsBreast(a_file, i);
+            const bool butt = spring.kind == SpringKind::Generic && spring.part == Part::Butt && movingOf.size() == i && isAnchored(i) &&
+                              HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(Part::Butt)], Part::Butt);
+            mirrored.push_back((breast || butt) && frames.back().Sign() < 0.0f);
+            if (mirrored.back()) {
+                frames.back().refA = !frames.back().refA;
+            }
             auto find = [&](const std::string& a_name) {
                 auto it = indexOf.find(a_name);
                 return it != indexOf.end() && massBefore[it->second] > 0.0f ? it->second : -1;
@@ -1376,6 +1645,23 @@ namespace PhysicsXml
             }
         }
         std::vector<RestSpring> restSprings;
+        // gives a bone its number (the bones are written already)
+        std::vector<std::string> tagged;
+        auto tagOf = [&](const std::string& a_bone) -> std::uint32_t {
+            auto it = std::ranges::find(tagged, a_bone);
+            if (it != tagged.end()) {
+                return env.firstTag + static_cast<std::uint32_t>(it - tagged.begin());
+            }
+            const auto tag = env.firstTag + static_cast<std::uint32_t>(tagged.size());
+            tagged.push_back(a_bone);
+            for (auto bone : system.children("bone")) {
+                if (a_bone == bone.attribute("name").as_string()) {
+                    ChildOrCreate(bone, "linearDamping").text().set(std::format("{:.9f}", TagLinear(tag)).c_str());
+                    ChildOrCreate(bone, "angularDamping").text().set(std::format("{:.9f}", TagAngular(tag)).c_str());
+                }
+            }
+            return tag;
+        };
 
         // springs are written out in full (no templates), loose ones first, then each group
         std::vector<pugi::xml_node> groups;
@@ -1398,6 +1684,9 @@ namespace PhysicsXml
                 element.append_copy(node);
             }
             t_owner = std::format("spring {} -> {}", spring.bodyB, spring.bodyA);
+            if (mirrored[springIndex]) {
+                MirrorSpring(element, frames[springIndex].refA);
+            }
             const bool  inFront = frontLight && spring.part == Part::Breasts && !HoldsBreast(a_file, springIndex);
             const auto& tune = inFront ? frontTune : parts[static_cast<int>(spring.part)];
             switch (spring.kind) {
@@ -1419,6 +1708,10 @@ namespace PhysicsXml
                     if (sag == kZero3) {
                         sag = Axis3{ 0.0f, 0.0f, -sign };
                     }
+                    if (mirrored[springIndex]) {
+                        sag = Axis3{ -sag.x, -sag.y, -sag.z };
+                        load.mirrored = true;
+                    }
                     load.sag = sag;
                     load.sagSign = sign;
                     load.turnSign = kTurnSign * sign;
@@ -1435,6 +1728,7 @@ namespace PhysicsXml
                     load.sharedBy = static_cast<float>(std::max<std::ptrdiff_t>(1, moving >= 0 ? std::ranges::count(movingOf, moving) : 1));
                     load.sized = a_tuning.size.enabled && a_tuning.size.effect > 0.05f && moving >= 0;
                     load.sizeMass = a_mass ? (*a_mass)[static_cast<int>(spring.part)] : 1.0f;
+                    load.size = a_tuning.size;
                     load.heavy = a_tuning.size.heavy;
                     load.swing = std::clamp(a_tuning.size.swing, 0.0f, 1.0f);
                     load.sized = load.sized && !inFront;
@@ -1453,13 +1747,55 @@ namespace PhysicsXml
                     if (load.tissue > 0.0f && load.anchored && springIndex < env.arm.size() && frames[springIndex].movingIsA != frames[springIndex].frameInA) {
                         load.arm = env.arm[springIndex];
                     }
+                    load.butt = load.realWeight && spring.part == Part::Butt && load.anchored;
                     load.pull = moving >= 0 ? carried[moving] : 0.0f;
                     load.pullPlain = moving >= 0 ? carriedPlain[moving] : 0.0f;
-                    ApplySpring(element, tune, spring.part, inFront ? 1.0f : roomOf(spring.part), load, env.capPerMass, changed);
+                    if (load.butt) {
+                        ApplyButt(element, tune, roomOf(spring.part), load, changed);
+                    } else {
+                        ApplySpring(element, tune, spring.part, inFront ? 1.0f : roomOf(spring.part), load, env.capPerMass, changed);
+                    }
                     if (load.helper) {
                         AddHelper(system, element, env.helper[springIndex], frames[springIndex], load, env.capPerMass, spring.part);
                     }
                     ApplyRaw(element, SpringKey(springIndex, spring), a_tuning.raw, changed);
+
+                    // plugin forces: note what this spring does, so the difference can be added while it runs
+                    const auto& frame = frames[springIndex];
+                    const bool  straight = std::abs(frame.quat[3]) > 0.9999f && frame.Sign() > 0.0f && frame.movingIsA != frame.frameInA;
+                    const bool  holds = load.tissue > 0.0f && load.anchored && load.arm != kZero3;
+                    if (env.firstTag != 0 && moving >= 0 && (holds || load.butt) && straight) {
+                        LiveSpring live;
+                        live.tag = tagOf(frame.movingIsA ? spring.bodyA : spring.bodyB);
+                        live.bodyA = spring.bodyA;
+                        live.bodyB = spring.bodyB;
+                        live.now = ReadLive(element);
+                        live.now.brake = 0.24f * std::clamp(a_tuning.size.brake, 0.0f, 1.0f);
+                        if (holds) {
+                            live.pivot = Axis3{ -load.arm.x, -load.arm.y, -load.arm.z };
+                            live.now.ribs = 2.0f * std::clamp(a_tuning.size.ribs, 0.0f, 1.5f);
+                            AddRibs(live, load);
+                        }
+                        live.index = static_cast<int>(result.live.size());
+                        live.file = live.now;
+                        result.live.push_back(live);
+                        if (load.helper && holds) {
+                            for (auto c : system.children("generic-constraint")) {
+                                const std::string a = c.attribute("bodyA").as_string(), b = c.attribute("bodyB").as_string();
+                                const auto&       bone = env.helper[springIndex];
+                                if ((a == bone && b == live.bodyB && frame.movingIsA) || (b == bone && a == live.bodyA && !frame.movingIsA)) {
+                                    LiveSpring floor;
+                                    floor.tag = tagOf(bone);
+                                    floor.floor = true;
+                                    floor.bodyA = a;
+                                    floor.bodyB = b;
+                                    floor.now = floor.file = ReadLive(c);
+                                    floor.index = static_cast<int>(result.live.size());
+                                    result.live.push_back(floor);
+                                }
+                            }
+                        }
+                    }
 
                     // for the drop estimate: this spring as the engine will use it, along the real down
                     if (moving >= 0) {
