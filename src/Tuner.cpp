@@ -474,6 +474,10 @@ namespace Tuner
                 }
             }
             const auto generated = PhysicsXml::Generate(a_file, a_tune, &scale.mass, &scale.room, &env);
+            if (a_ch == kBody && a_tune.size.enabled) {
+                logger::info("Real size: effect {:.2f}, heaviness {:.2f}, swing {:.2f} | breasts {:.0f} ml = {:.2f}x weight, butt {:.0f} ml = {:.2f}x", a_tune.size.effect,
+                    a_tune.size.heavy, a_tune.size.swing, measured[0], scale.mass[0], measured[1], scale.mass[1]);
+            }
             const auto original = PhysicsXml::Generate(a_file, Tuning{}, nullptr, nullptr, &env);
             {
                 std::scoped_lock lock(S().mutex);
@@ -491,6 +495,7 @@ namespace Tuner
 
         void Send(int a_ch, Request a_request, int a_attempt)
         {
+            Frame::RestoreSkeleton();  // FSMP takes the skeleton's own shape as the starting point
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (GamePaused() || !player || !player->Get3D()) {
                 std::scoped_lock lock(S().mutex);
@@ -1089,6 +1094,7 @@ namespace Tuner
                         StartRaceLive();  // does nothing unless you switched on physics in RaceMenu
                     }
                     if (!a_event->opening) {
+                        Frame::RestoreSkeleton();
                         // RaceMenu rebuilds your character, which resets the physics file. Put the tuning back.
                         RunLater(DelayMs(), RestoreAll);
                     }
@@ -1233,7 +1239,7 @@ namespace Tuner
     {
         std::scoped_lock lock(S().mutex);
         const auto& slot = S().slots[kBody];
-        return { slot.file, slot.tuningActive && slot.file, slot.activeFile };
+        return { slot.file, slot.tuningActive && slot.file, slot.activeFile, slot.inFlight || slot.pending || slot.fixing };
     }
 
     bool InRaceMenu()

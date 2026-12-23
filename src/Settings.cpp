@@ -166,8 +166,10 @@ bool Settings::LoadFrom(const std::filesystem::path& a_path)
                 saved.size.effect = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
             } else if (key == "heaviness") {
                 saved.size.heavy = std::clamp(ToFloat(value, 1.0f), 0.0f, 2.0f);
+            } else if (key == "autorecord") {
+                autoRecord = ToBool(value);
             } else if (key == "swing") {
-                saved.size.swing = std::clamp(ToFloat(value, 0.15f), 0.0f, 1.0f);
+                saved.size.swing = std::clamp(ToFloat(value, 0.35f), 0.0f, 1.0f);
             } else if (key == "keepgamerunning") {
                 keepGameRunning = ToBool(value);
             } else if (key == "showonbody") {
@@ -302,6 +304,7 @@ bool Settings::SaveTo(const std::filesystem::path& a_path) const
     file << "ShowBones = " << (showBones ? 1 : 0) << "\n";
     file << "RaceMenuKeep = " << (raceMenuKeep ? 1 : 0) << "\n";
     file << std::format("RaceMenuDelay = {:.2f}\n", raceMenuDelay);
+    file << "AutoRecord = " << (autoRecord ? 1 : 0) << "\n";
     file << "RaceMenuLive = " << (raceMenuLive ? 1 : 0) << "\n";
 
     if (!ranges.empty()) {

@@ -84,6 +84,7 @@ namespace Tuner
         std::shared_ptr<const PhysicsXml::File> file;
         bool                                    active = false;  // your tuning is on the character
         std::string                             activeFile;
+        bool                                    busy = false;    // a new file is on its way
     };
     FrameInfo GetFrameInfo();
     bool      InRaceMenu();

@@ -3,7 +3,6 @@
 #include "Overlay.h"
 #include "Settings.h"
 #include "Tuner.h"
-#include "UI.h"
 
 namespace Frame
 {
@@ -27,6 +26,13 @@ namespace Frame
             double                                     keptAt = 0.0;
             float                                      blend = 0.0f;     // 1..0 while easing into a restarted simulation
             std::vector<RE::NiPoint3>                  from;
+            // the bones' own data (place seen from the bone above)
+            std::vector<int>                           above;    // index of the bone above, -1 = the anchor
+            std::vector<char>                          moves;    // FSMP moves this one
+            std::vector<RE::NiTransform>               rest;     // without physics
+            std::vector<RE::NiTransform>               written;  // what we stored
+            std::vector<char>                          held;     // stored right now
+            int                                        lostInARow = 0;
         };
 
         struct Watch
@@ -41,10 +47,12 @@ namespace Frame
             double last = 0.0;
             int    frames = 0, missed = 0, repaired = 0, restarts = 0, longest = 0, streak = 0;
             float  shortest = 1.0f, slowest = 0.0f;
-            // what the screen really showed
-            RE::NiPoint3 left;
-            bool         check = false;
-            int          drawn = 0, lost = 0;
+            int          single = 0, rewritten = 0;
+            bool         holding = false;
+            // for recording by itself
+            RE::NiPoint3 place;
+            float        running = 0.0f;
+            std::string  recorded;
         };
         Watch& g_watch = *new Watch;  // never destroyed: releasing meshes while the game shuts down could crash
 
@@ -94,7 +102,7 @@ namespace Frame
             g_rec.status = std::format("Saved: BodyPhysicsTuner_{}.csv", g_rec.name);
         }
 
-        void Record(RE::NiAVObject* a_root, const Tuner::FrameInfo& a_info, bool a_missed)
+        void Record(RE::NiAVObject* a_root, const Tuner::FrameInfo& a_info, int a_missed)
         {
             std::scoped_lock lock(g_rec.mutex);
             if (!g_rec.armed) {
@@ -128,7 +136,7 @@ namespace Frame
             g_rec.status = std::format("Recording: {:.0f} s left. Walk, run, stop, jump, bend over.", std::ceil(g_rec.end - now));
             const auto* timer = RE::BSTimer::GetSingleton();
             auto        row = std::back_inserter(g_rec.rows);
-            std::format_to(row, "{:.4f},{:.5f},{},{}", now - g_rec.start, timer ? timer->realTimeDelta : 0.0f, a_missed ? 1 : 0, Tuner::InRaceMenu() ? 1 : 0);
+            std::format_to(row, "{:.4f},{:.5f},{},{}", now - g_rec.start, timer ? timer->realTimeDelta : 0.0f, a_missed, Tuner::InRaceMenu() ? 1 : 0);
             for (const auto& node : g_rec.nodes) {
                 const auto& w = node->world;
                 std::format_to(row, ",{:.3f},{:.3f},{:.3f}", w.translate.x - g_rec.origin.x, w.translate.y - g_rec.origin.y, w.translate.z - g_rec.origin.z);
@@ -155,8 +163,64 @@ namespace Frame
             }
         }
 
+        bool Same(const RE::NiTransform& a_one, const RE::NiTransform& a_other)
+        {
+            return std::memcmp(&a_one, &a_other, sizeof(RE::NiTransform)) == 0;
+        }
+
+        // the bones' own data back to how it was without physics
+        void PutBackRest()
+        {
+            for (auto& chain : g_watch.chains) {
+                for (std::size_t i = 0; i < chain.nodes.size() && i < chain.held.size(); ++i) {
+                    if (chain.held[i] && Same(chain.nodes[i]->local, chain.written[i])) {
+                        chain.nodes[i]->local = chain.rest[i];
+                    }
+                    chain.held[i] = 0;
+                }
+            }
+            g_watch.holding = false;
+        }
+
+        // the pose into the bones' own data
+        void StorePose()
+        {
+            for (auto& chain : g_watch.chains) {
+                if (chain.kept.size() != chain.nodes.size() || chain.off < 0.05f) {
+                    continue;
+                }
+                for (std::size_t i = 0; i < chain.nodes.size(); ++i) {
+                    if (!chain.moves[i]) {
+                        continue;
+                    }
+                    auto& local = chain.nodes[i]->local;
+                    if (!chain.held[i]) {
+                        chain.rest[i] = local;
+                    } else if (!Same(local, chain.written[i])) {
+                        ++g_watch.rewritten;
+                        chain.rest[i] = local;  // someone set it anew (animation, or a RaceMenu slider): that's the new base
+                    }
+                    const auto& above = chain.above[i] < 0 ? chain.anchor->world : chain.nodes[chain.above[i]]->world;
+                    chain.written[i] = above.Invert() * chain.nodes[i]->world;
+                    local = chain.written[i];
+                    chain.held[i] = 1;
+                }
+            }
+            g_watch.holding = true;
+        }
+
         void Build(RE::NiAVObject* a_root, const std::shared_ptr<const PhysicsXml::File>& a_file)
         {
+            // bones that hold a stored pose right now: their real rest data is only known to us
+            std::unordered_map<const RE::NiAVObject*, RE::NiTransform> restOf;
+            for (const auto& old : g_watch.chains) {
+                for (std::size_t i = 0; i < old.nodes.size(); ++i) {
+                    if (old.held[i] && Same(old.nodes[i]->local, old.written[i])) {
+                        restOf[old.nodes[i].get()] = old.rest[i];
+                    }
+                }
+            }
+            const bool                          holding = g_watch.holding;
             std::vector<Chain>                  chains;
             std::unordered_set<RE::NiAVObject*> moving;
             for (const auto& bone : a_file->bones) {
@@ -176,6 +240,18 @@ namespace Frame
                 chain.top.reset(node);
                 chain.anchor.reset(node->parent);
                 AddBelow(node, chain.nodes);
+                for (const auto& one : chain.nodes) {
+                    int above = -1;
+                    for (std::size_t i = 0; i < chain.above.size() && above < 0; ++i) {
+                        above = chain.nodes[i].get() == one->parent ? static_cast<int>(i) : -1;
+                    }
+                    chain.above.push_back(above);
+                    chain.moves.push_back(moving.contains(one.get()) ? 1 : 0);
+                    const auto known = restOf.find(one.get());
+                    chain.rest.push_back(known != restOf.end() ? known->second : one->local);
+                }
+                chain.written = chain.rest;
+                chain.held.assign(chain.nodes.size(), 0);
                 // same chain as before: keep what we know
                 for (auto& old : g_watch.chains) {
                     if (old.top.get() == node && old.nodes.size() == chain.nodes.size()) {
@@ -184,24 +260,62 @@ namespace Frame
                         chain.keptAt = old.keptAt;
                         chain.blend = old.blend;
                         chain.from = std::move(old.from);
+                        chain.rest = std::move(old.rest);
+                        chain.written = std::move(old.written);
+                        chain.held = std::move(old.held);
+                        chain.lostInARow = old.lostInARow;
+                        old.nodes.clear();  // taken over
                     }
                 }
                 chains.push_back(std::move(chain));
             }
+            PutBackRest();  // whatever wasn't taken over
             g_watch.chains = std::move(chains);
+            g_watch.holding = holding;
             g_watch.root = a_root;
             g_watch.file = a_file;
             g_watch.built = Now();
         }
 
-        float OffBy(const RE::NiAVObject* a_node)
+        float OffBy(const Chain& a_chain)
         {
-            const auto animated = a_node->parent->world * a_node->local;
-            return animated.translate.GetDistance(a_node->world.translate);
+            const auto animated = a_chain.anchor->world * a_chain.rest.front();
+            return animated.translate.GetDistance(a_chain.top->world.translate);
         }
 
-        // true if at least one chain had lost its physics pose in this frame
-        bool KeepPose(bool a_race)
+        // Single bones that fell back to their un-hung place while the rest of the chain is fine
+        int RepairSingle(Chain& a_chain, const RE::NiTransform& a_toAnchor)
+        {
+            std::vector<RE::NiTransform> rest(a_chain.nodes.size());
+            std::vector<std::size_t>     lost;
+            for (std::size_t i = 0; i < a_chain.nodes.size(); ++i) {
+                rest[i] = a_chain.above[i] < 0 ? a_chain.rest[i] : rest[a_chain.above[i]] * a_chain.rest[i];
+                const auto now = (a_toAnchor * a_chain.nodes[i]->world).translate;
+                if (now.GetDistance(rest[i].translate) < 0.5f && now.GetDistance(a_chain.kept[i].translate) > 1.0f) {
+                    lost.push_back(i);
+                }
+            }
+            if (lost.empty()) {
+                a_chain.lostInARow = 0;
+                return 0;
+            }
+            if (++a_chain.lostInARow > 6) {  // not a glitch: it really starts from there
+                a_chain.lostInARow = 0;
+                a_chain.blend = 1.0f;
+                a_chain.from.clear();
+                for (const auto& pose : a_chain.kept) {
+                    a_chain.from.push_back(pose.translate);
+                }
+                return 0;
+            }
+            for (const auto i : lost) {
+                a_chain.nodes[i]->world = a_chain.anchor->world * a_chain.kept[i];
+            }
+            return static_cast<int>(lost.size());
+        }
+
+        // how many bones had lost their physics pose in this frame
+        int KeepPose(bool a_race)
         {
             constexpr float kNothing = 0.002f;  // the animation's own place, nothing added
             const double    now = Now();
@@ -209,12 +323,13 @@ namespace Frame
             const float     step = g_watch.last > 0.0 ? static_cast<float>(std::min(now - g_watch.last, 0.1)) : 0.0f;
             bool            missed = false;
             bool            repaired = false;
+            int             bones = 0;
             for (auto& chain : g_watch.chains) {
                 if (!chain.top->parent || chain.top->parent != chain.anchor.get()) {
                     g_watch.built = 0.0;  // the skeleton changed: look again next frame
                     continue;
                 }
-                const float off = OffBy(chain.top.get());
+                const float off = OffBy(chain);
                 const bool  known = !chain.kept.empty() && chain.off > 0.1f && now - chain.keptAt < hold;
                 if (off < kNothing) {
                     if (!known) {
@@ -225,7 +340,14 @@ namespace Frame
                         chain.nodes[i]->world = chain.anchor->world * chain.kept[i];
                     }
                     repaired = true;
+                    bones += static_cast<int>(chain.nodes.size());
                     continue;
+                }
+                const auto toAnchor = chain.anchor->world.Invert();
+                if (known && chain.kept.size() == chain.nodes.size() && chain.blend <= 0.0f) {
+                    const int single = RepairSingle(chain, toAnchor);
+                    g_watch.single += single;
+                    bones += single;
                 }
                 // Physics is there. Did it start over from the un-hung shape? Then ease into it instead of jumping.
                 if (known && off < 0.5f && chain.off > 1.5f && chain.blend <= 0.0f) {
@@ -236,7 +358,6 @@ namespace Frame
                         chain.from.push_back(pose.translate);
                     }
                 }
-                const auto toAnchor = chain.anchor->world.Invert();
                 chain.kept.resize(chain.nodes.size());
                 for (std::size_t i = 0; i < chain.nodes.size(); ++i) {
                     chain.kept[i] = toAnchor * chain.nodes[i]->world;
@@ -246,7 +367,7 @@ namespace Frame
                         chain.kept[i].translate = chain.kept[i].translate * (1.0f - chain.blend) + chain.from[i] * chain.blend;
                         chain.nodes[i]->world = chain.anchor->world * chain.kept[i];
                     }
-                    chain.off = OffBy(chain.top.get());
+                    chain.off = OffBy(chain);
                     chain.blend -= step / 0.4f;
                 } else {
                     chain.off = off;
@@ -257,7 +378,7 @@ namespace Frame
             g_watch.repaired += repaired ? 1 : 0;
             g_watch.streak = missed ? g_watch.streak + 1 : 0;
             g_watch.longest = std::max(g_watch.longest, g_watch.streak);
-            return missed;
+            return bones;
         }
 
         void Report(bool a_race)
@@ -274,24 +395,37 @@ namespace Frame
                 return;
             }
             g_restoredShown = g_watch.repaired;
-            if (g_watch.report > 0.0 && now - g_watch.report < 7.0 && (a_race || g_watch.missed > 0 || g_watch.restarts > 0 || g_watch.lost > 0)) {
+            if (g_watch.report > 0.0 && now - g_watch.report < 7.0 && (a_race || g_watch.missed > 0 || g_watch.restarts > 0 || g_watch.single > 0)) {
                 logger::info("Pose keeper, last {:.0f} s{}: {} frames, physics pose was missing in {} (longest {} in a row), put back in {}, simulation started over {}x | "
-                             "frame times {:.1f} to {:.1f} ms | on screen: {} checked, {} lost after us",
+                             "frame times {:.1f} to {:.1f} ms | single bones put back: {}, pose stored in skeleton: {}, rewritten by others: {}",
                     now - g_watch.report, a_race ? " (RaceMenu)" : "", g_watch.frames, g_watch.missed, g_watch.longest, g_watch.repaired, g_watch.restarts,
-                    g_watch.shortest * 1000.0f, g_watch.slowest * 1000.0f, g_watch.drawn, g_watch.lost);
+                    g_watch.shortest * 1000.0f, g_watch.slowest * 1000.0f, g_watch.single, g_watch.holding ? "yes" : "no", g_watch.rewritten);
             }
             g_watch.report = now;
-            g_watch.frames = g_watch.missed = g_watch.repaired = g_watch.restarts = g_watch.longest = g_watch.drawn = g_watch.lost = 0;
+            g_watch.frames = g_watch.missed = g_watch.repaired = g_watch.restarts = g_watch.longest = g_watch.single = g_watch.rewritten = 0;
             g_watch.shortest = 1.0f;
             g_watch.slowest = 0.0f;
         }
 
+        // start by itself when you begin to run after the physics changed
+        void AutoRecord(RE::NiAVObject* a_root, const Tuner::FrameInfo& a_info, float a_step)
+        {
+            const auto  place = a_root->world.translate;
+            const float speed = a_step > 0.0f ? place.GetDistance(g_watch.place) / a_step : 0.0f;
+            g_watch.place = place;
+            g_watch.running = speed > 150.0f && speed < 2000.0f ? g_watch.running + a_step : 0.0f;
+            if (g_watch.running > 0.3f && Settings::Get().autoRecord && a_info.active && !a_info.busy && g_watch.recorded != a_info.activeFile) {
+                g_watch.recorded = a_info.activeFile;
+                StartRecording(0.0f, 20.0f, "motion");
+            }
+        }
+
         void AfterPhysics()
         {
-            g_watch.check = false;
             auto* player = RE::PlayerCharacter::GetSingleton();
             auto* root = player ? player->Get3D(false) : nullptr;
             if (!root) {
+                PutBackRest();
                 g_watch.chains.clear();
                 g_watch.root = nullptr;
                 return;
@@ -300,41 +434,33 @@ namespace Frame
             if (info.file) {
                 if (g_watch.root != root || g_watch.file != info.file || Now() - g_watch.built > 1.0) {
                     if (g_watch.root != root) {
+                        PutBackRest();
                         g_watch.chains.clear();
                     }
                     Build(root, info.file);
                 }
-                const bool race = Tuner::InRaceMenu();
-                bool       missed = false;
+                const bool  race = Tuner::InRaceMenu();
+                const bool  live = race && Settings::Get().raceMenuKeep && Settings::Get().raceMenuLive;
+                const float step = g_watch.last > 0.0 ? static_cast<float>(std::min(Now() - g_watch.last, 0.1)) : 0.0f;
+                int         missed = 0;
                 if (info.active) {
                     missed = KeepPose(race);
-                    if (!g_watch.chains.empty() && g_watch.chains.front().off > 0.1f) {
-                        g_watch.left = g_watch.chains.front().top->world.translate;
-                        g_watch.check = true;
-                    }
                 } else {
                     for (auto& chain : g_watch.chains) {
                         chain.kept.clear();
                         chain.blend = 0.0f;
                     }
                 }
+                if (live && info.active && !info.busy) {
+                    StorePose();
+                } else if (g_watch.holding) {
+                    PutBackRest();
+                }
+                AutoRecord(root, info, step);
                 Report(race);
                 Record(root, info, missed);
             }
             Overlay::OnFrame();
-        }
-
-        // drawn on top of the finished frame: is the pose we left still there?
-        void __stdcall AtTheEnd()
-        {
-            if (!g_watch.check || g_watch.chains.empty()) {
-                return;
-            }
-            g_watch.check = false;
-            ++g_watch.drawn;
-            if (g_watch.chains.front().top->world.translate.GetDistance(g_watch.left) > 0.05f) {
-                ++g_watch.lost;
-            }
         }
 
         struct Hook
@@ -369,7 +495,11 @@ namespace Frame
         Hook::func = SKSE::GetTrampoline().write_call<5>(site.address(), Hook::thunk, true);
         g_ready = true;
         logger::info("Pose keeper ready");
-        UI::AddDrawCallback(AtTheEnd);
+    }
+
+    void RestoreSkeleton()
+    {
+        PutBackRest();
     }
 
     bool Ready() { return g_ready; }

@@ -34,7 +34,7 @@ namespace UI
 
         Tuning& Edit() { return g_channel == Tuner::kSoftbody ? g_soft : g_working; }
 
-        constexpr const char* kVersion = "2.9.0";
+        constexpr const char* kVersion = "2.10.0";
 
         // ---------------- colors ----------------
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
@@ -1563,6 +1563,15 @@ namespace UI
             }
             HelpMarker(kSwingHelp.label, kSwingHelp.text);
             EndDisabled();
+            // this tab saves itself: it's one simple set of values, and it kept getting lost
+            if (auto& settings = Settings::Get(); g_changed && g_working.size != settings.saved.size) {
+                settings.saved.size = g_working.size;
+                settings.softbody.size = g_working.size;
+                settings.Save();
+                Tuner::SetSaved(settings.saved, settings.softbody);
+                Npcs::Update(settings.saved, settings.npcMax);
+            }
+            TextDisabled("%s", "This tab saves by itself.");
             if (g_working.size.enabled && a_snap.hasMeasured) {
                 if (a_snap.support.empty()) {
                     TextColored(kGreen, "%s", "Breast support: full (soft above, firm below)");
@@ -1929,10 +1938,15 @@ namespace UI
                 if (Button("Record my movement (20 s)")) {
                     Frame::StartRecording(4.0f, 20.0f, "motion");
                 }
+                if (Checkbox("Record by itself after I change the physics", &settings.autoRecord)) {
+                    settings.Save();
+                }
                 HelpMarker("Record my movement",
                     "WHAT IT IS\nSaves how your character and the physics bones really move, frame by frame. With that file the physics can be "
                     "replayed and checked outside the game.\n\n"
-                    "HOW\nPress it, close the menu (you have 4 seconds), then walk, run, stop, jump and bend over for 20 seconds.\n\n"
+                    "HOW\nPress it, close the menu (you have 4 seconds), then walk, run, stop, jump and bend over for 20 seconds. With \"by itself\" on, it starts "
+                    "when you begin to run after changing something.\n\n"
+                    "The files stay on your computer. Nothing is sent anywhere.\n\n"
                     "The files go to Documents\\My Games\\Skyrim Special Edition\\SKSE: BodyPhysicsTuner_motion.csv and .xml. "
                     "In RaceMenu with live physics a short recording is made by itself (BodyPhysicsTuner_racemenu.csv).");
                 if (const auto status = Frame::RecordingStatus(); !status.empty()) {
@@ -2284,13 +2298,6 @@ namespace UI
         g_working = Settings::Get().saved;
         g_soft = Settings::Get().softbody;
         g_cbpc = Settings::Get().cbpc;
-    }
-
-    void AddDrawCallback(void(__stdcall* a_draw)())
-    {
-        if (SKSEMenuFramework::IsInstalled() && BPT_MenuFrameworkModule()) {
-            SKSEMenuFramework::AddHudElement(a_draw);
-        }
     }
 
     void Register()

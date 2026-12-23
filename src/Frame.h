@@ -14,6 +14,11 @@ namespace Frame
     void Install();  // when all plugins are ready (FSMP must have its place in the frame already)
     bool Ready();    // false = not possible on this game version, everything else still works
 
+    // While RaceMenu is open, something recalculates the skeleton at the same moment FSMP writes to it, so bones fall back to
+    // their un-hung place at random. Then the pose is also stored in the bones' own data, so a recalculation gives the same
+    // shape. This takes it out again (needed before FSMP reads the skeleton fresh).
+    void RestoreSkeleton();
+
     void StartRecording(float a_delay, float a_seconds, const std::string& a_name);  // a_name: "motion" or "racemenu"
     std::string RecordingStatus();  // "" = nothing to say
     int  Restored();                // frames repaired in the last seconds

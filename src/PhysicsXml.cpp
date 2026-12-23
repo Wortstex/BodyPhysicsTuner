@@ -285,9 +285,14 @@ namespace PhysicsXml
         // the measured one (1): firmer, much calmer and with less room, while it still hangs just as low.
         constexpr float kHeldSpeed = 1.9f;       // times as fast
         constexpr float kHeldSize = 1.0f / 6.0f; // size slows it down less
+        constexpr float kHeldAbove = 1.8f;       // also firm above the resting place, or it would float up while running
         constexpr float kHeldCalm = 0.8f;
         constexpr float kHeldRise = 1.0f;
         constexpr float kHeldDrop = 3.0f;
+
+        constexpr float kTurnArm = 11.0f;        // 3.3 units squared
+        constexpr float kFrontCalm = 3.0f;       // the front bones when held firmly: times as calm
+        constexpr float kFrontRoom = 0.6f;       // ... and this much of their room
 
         constexpr float kSwingRoom = 5.0f;      // room to swing further down than it rests, game units at normal size
         constexpr float kRiseRoom = 3.0f;       // room to rise above its modeled place
@@ -472,7 +477,7 @@ namespace PhysicsXml
                 }
                 if (a_load.tissue > 0.0f) {
                     // same tissue, more of it: swings slower with the cube root of the weight
-                    float speed = kTissueAbove * a_load.tissue * (along > 0.5f ? 1.0f : kTissueSide);
+                    float speed = kTissueAbove * a_load.tissue * (along > 0.5f ? Lerp(kHeldAbove, 1.0f, a_load.swing) : kTissueSide);
                     if (!a_load.anchored) {
                         speed = std::min(kTissueBelow * 0.64f * a_load.tissue, Lerp(28.0f, 14.7f, a_load.swing));  // front part follows closely
                     }
@@ -566,7 +571,7 @@ namespace PhysicsXml
             // FSMP's steps get longer when your FPS drops, up to 1/60 s: design for that, or it explodes after a slowdown
             const float step = std::max(1.0f / 60.0f, 0.25f / std::sqrt(a_cap));
             const float below = std::min(kTissueBelow * a_load.tissue, 0.9f / step);
-            const float above = kTissueAbove * a_load.tissue;
+            const float above = std::min(kTissueAbove * a_load.tissue * Lerp(kHeldAbove, 1.0f, a_load.swing), below);
             // too light a helper on a stiff spring makes the simulation explode; too heavy a one swallows the bounce
             const float x = below * step * below * step;
             const float light = std::clamp(x / (2.5f - x), 0.15f, 0.6f);
@@ -584,7 +589,7 @@ namespace PhysicsXml
             auto bone = a_system.insert_child_before("bone", a_system.first_child());
             bone.append_attribute("name") = a_bone.c_str();
             text(bone, "mass", mass);
-            xyz(bone, "inertia", mass, mass, mass);
+            xyz(bone, "inertia", mass * 25.0f, mass * 25.0f, mass * 25.0f);
             for (const char* tag : { "linearDamping", "angularDamping", "friction", "rollingFriction", "restitution", "gravity-factor", "wind-factor" }) {
                 text(bone, tag, 0.0f);
             }
@@ -1229,6 +1234,29 @@ namespace PhysicsXml
         std::vector<Part>                    partOf(a_file.bones.size(), Part::Other);
         auto roomOf = [&](Part a_part) { return a_room ? (*a_room)[static_cast<int>(a_part)] : 1.0f; };
 
+        // Breasts with "Real size": the base bone carries the size and the weight. The bones in front of it stay as light as
+        // the file's author made them (for hardly any gravity) - with real weight on them they tilt and flop around.
+        const bool simpleBreasts = HasSimpleBreasts(a_file);
+        const bool frontLight = simpleBreasts && HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(Part::Breasts)], Part::Breasts);
+        std::unordered_set<std::string> front;
+        PartTune                        frontTune = parts[static_cast<int>(Part::Breasts)];
+        if (frontLight) {
+            for (const auto& bone : a_file.bones) {
+                if (bone.dynamic && bone.part == Part::Breasts) {
+                    front.insert(bone.name);
+                }
+            }
+            for (std::size_t i = 0; i < a_file.springs.size(); ++i) {
+                if (HoldsBreast(a_file, i)) {
+                    front.erase(FrameOf(a_file, i).movingIsA ? a_file.springs[i].bodyA : a_file.springs[i].bodyB);
+                }
+            }
+            frontTune = a_tuning.parts[static_cast<int>(Part::Breasts)];
+            const float swing = std::clamp(a_tuning.size.swing, 0.0f, 1.0f);
+            frontTune.calm *= Lerp(kFrontCalm, 1.0f, swing);
+            frontTune.range *= Lerp(kFrontRoom, 1.0f, swing);
+        }
+
         for (const auto& bone : a_file.bones) {
             const auto index = indexOf.size();
             indexOf[bone.name] = static_cast<int>(index);
@@ -1241,7 +1269,23 @@ namespace PhysicsXml
             if (bone.dynamic) {
                 t_owner = bone.name;
                 massBefore[index] = ParseFloat(element.child("mass").text().as_string()).value_or(0.0f);
-                ApplyBone(element, parts[static_cast<int>(bone.part)], bone.part, roomOf(bone.part), HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(bone.part)], bone.part), changed);
+                if (front.contains(bone.name)) {
+                    ApplyBone(element, frontTune, bone.part, 1.0f, false, changed);
+                } else {
+                    ApplyBone(element, parts[static_cast<int>(bone.part)], bone.part, roomOf(bone.part), HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(bone.part)], bone.part), changed);
+                    if (frontLight && bone.part == Part::Breasts) {
+                        // It hangs about 3.3 units in front of the point that holds it. With the file's tiny resistance to turning,
+                        // springs strong enough for the weight would make it twitch around itself.
+                        const float mass = ParseFloat(element.child("mass").text().as_string()).value_or(0.0f);
+                        FillInXYZ(element, "inertia");
+                        for (const char* axis : kAxes) {
+                            if (auto a = element.child("inertia").attribute(axis)) {
+                                const float was = ParseFloat(a.as_string()).value_or(0.0f);
+                                SetAttr(a, was, std::max(was, mass * kTurnArm), changed, element.child("inertia"));
+                            }
+                        }
+                    }
+                }
             }
             massNow[index] = std::max(0.0f, ParseFloat(element.child("mass").text().as_string()).value_or(0.0f));
             const auto gravity = element.child("gravity-factor");
@@ -1285,7 +1329,6 @@ namespace PhysicsXml
             }
         }
         std::vector<RestSpring> restSprings;
-        const bool              simpleBreasts = HasSimpleBreasts(a_file);
 
         // springs are written out in full (no templates), loose ones first, then each group
         std::vector<pugi::xml_node> groups;
@@ -1308,7 +1351,8 @@ namespace PhysicsXml
                 element.append_copy(node);
             }
             t_owner = std::format("spring {} -> {}", spring.bodyB, spring.bodyA);
-            const auto& tune = parts[static_cast<int>(spring.part)];
+            const bool  inFront = frontLight && spring.part == Part::Breasts && !HoldsBreast(a_file, springIndex);
+            const auto& tune = inFront ? frontTune : parts[static_cast<int>(spring.part)];
             switch (spring.kind) {
             case SpringKind::StiffSpring:
                 ApplyStiffSpring(element, tune, changed);
@@ -1344,7 +1388,11 @@ namespace PhysicsXml
                     load.sizeMass = a_mass ? (*a_mass)[static_cast<int>(spring.part)] : 1.0f;
                     load.heavy = a_tuning.size.heavy;
                     load.swing = std::clamp(a_tuning.size.swing, 0.0f, 1.0f);
+                    load.sized = load.sized && !inFront;
                     load.realWeight = load.sized && HasRealWeight(a_tuning.size, a_tuning.parts[static_cast<int>(spring.part)], spring.part);
+                    if (inFront) {
+                        load.massNow = load.massBefore;  // it moves with the heavy base, its own springs needn't change
+                    }
                     if (load.realWeight && spring.part == Part::Breasts && simpleBreasts) {
                         load.tissue = std::max(0.5f, 1.25f - 0.25f * load.heavy) * Lerp(kHeldSpeed, 1.0f, load.swing) *
                                       std::cbrt(kTissueMass) * std::pow(std::max(load.sizeMass, 0.05f), -Lerp(kHeldSize, 1.0f / 3.0f, load.swing));
@@ -1355,7 +1403,7 @@ namespace PhysicsXml
                     }
                     load.pull = moving >= 0 ? carried[moving] : 0.0f;
                     load.pullPlain = moving >= 0 ? carriedPlain[moving] : 0.0f;
-                    ApplySpring(element, tune, spring.part, roomOf(spring.part), load, env.capPerMass, changed);
+                    ApplySpring(element, tune, spring.part, inFront ? 1.0f : roomOf(spring.part), load, env.capPerMass, changed);
                     if (load.helper) {
                         AddHelper(system, element, env.helper[springIndex], frames[springIndex], load, env.capPerMass, spring.part);
                     }

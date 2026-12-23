@@ -112,7 +112,7 @@ struct SizeTune
     float effect = 1.0f;  // 1 = physically real (twice the volume = twice the mass)
     float heavy = 1.0f;   // how heavy big parts feel: how far they hang and how slowly they swing
 
-    float swing = 0.15f;   // how much breasts and butt move: 0 = held firmly, 1 = like a bare breast without any support
+    float swing = 0.35f;   // how much breasts and butt move: 0 = held firmly, 1 = like a bare breast without any support
 
     bool operator==(const SizeTune&) const = default;
 };
@@ -166,6 +166,7 @@ struct Settings
     bool  showBones = true;         // markers for the physics bones
     bool  raceMenuKeep = false;     // keep the tuning on while RaceMenu is open
     float raceMenuDelay = 2.0f;     // seconds to wait before (re)applying around RaceMenu
+    bool  autoRecord = true;       // record 20 seconds of movement after the physics changed (for checking it outside the game)
     bool  raceMenuLive = false;     // un-pause RaceMenu so physics runs there (experimental)
 
     // your own slider limits: slider id -> (min, max)
